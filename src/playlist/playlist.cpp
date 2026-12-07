@@ -651,93 +651,124 @@ int Playlist::dynamic_history_length() const {
 }
 
 void Playlist::set_current_row(int i, bool is_stopping) {
-  QModelIndex old_current_item_index = current_item_index_;
+  // -1 means no current item. Reject other invalid rows.
+  if (i < -1) return;
 
-  ClearStreamMetadata();
+  QModelIndex requested_index;
 
-  current_item_index_ = QPersistentModelIndex(index(i, 0, QModelIndex()));
+  if (i >= 0) {
+    requested_index = index(i, 0, QModelIndex());
+    if (!requested_index.isValid()) return;
+  }
 
-  const bool was_queued = i >= 0 && i == queue_->PeekNext();
+  const QPersistentModelIndex new_current_item_index(requested_index);
+  const QModelIndex old_current_item_index = current_item_index_;
+  const int new_row = requested_index.isValid() ? requested_index.row() : -1;
 
-  // if the given item is the first in the queue, remove it from the queue
-  if (current_item_index_.row() == queue_->PeekNext()) {
+  // Check whether the requested item is at the front of the queue.
+  const int queued_row = queue_->PeekNext();
+  const bool was_queued = new_row >= 0 && new_row == queued_row;
+
+  // Remove it from the queue if it was queued.
+  if (was_queued) {
     queue_->TakeNext();
   }
 
-  if (current_item_index_ == old_current_item_index) return;
+  // Nothing else to do if the current item hasn't changed.
+  // In particular, don't clear its temporary stream metadata.
+  if (new_current_item_index == current_item_index_) return;
 
+  // Clear temporary metadata from the previous item before switching.
+  ClearStreamMetadata();
+
+  current_item_index_ = new_current_item_index;
+
+  // Notify views that the previous current item is no longer current.
   if (old_current_item_index.isValid()) {
     emit dataChanged(old_current_item_index,
                      old_current_item_index.sibling(
                          old_current_item_index.row(), ColumnCount - 1));
   }
 
-  // Update the virtual index
-  if (i == -1) {
+  // Update the virtual index.
+  if (new_row == -1) {
     current_virtual_index_ = -1;
+
   } else if (is_shuffled_ && current_virtual_index_ == -1) {
-    // This is the first thing we're playing so we want to make sure the array
-    // is shuffled
+    // This is the first thing we're playing, so shuffle the virtual list.
     ReshuffleIndices();
 
-    // Bring the one we've been asked to play to the start of the list
-    virtual_items_.takeAt(virtual_items_.indexOf(i));
-    virtual_items_.prepend(i);
+    // Bring the requested item to the beginning of the list.
+    const int virtual_index = virtual_items_.indexOf(new_row);
+
+    if (virtual_index >= 0) {
+      virtual_items_.move(virtual_index, 0);
+    } else {
+      // Recover if the item is missing from the virtual list.
+      virtual_items_.prepend(new_row);
+    }
+
     current_virtual_index_ = 0;
+
   } else if (is_shuffled_) {
-    const int virtual_index = virtual_items_.indexOf(i);
+    const int virtual_index = virtual_items_.indexOf(new_row);
 
     if (was_queued && current_virtual_index_ >= 0 &&
         virtual_index > current_virtual_index_) {
+      // Move a queued future item immediately after the current item.
       const int new_index = current_virtual_index_ + 1;
 
       if (virtual_index != new_index) {
         virtual_items_.move(virtual_index, new_index);
       }
+
       current_virtual_index_ = new_index;
+
     } else if (!was_queued) {
       current_virtual_index_ = virtual_index;
     }
+
   } else {
-    current_virtual_index_ = i;
+    current_virtual_index_ = new_row;
   }
 
+  // Notify listeners about the new current song.
   if (current_item_index_.isValid() && !is_stopping) {
     InformOfCurrentSongChange();
   }
 
-  // The structure of a dynamic playlist is as follows:
+  // Maintain the dynamic playlist structure:
   //   history - active song - future
-  // We have to ensure that this invariant is maintained.
   if (dynamic_playlist_ && current_item_index_.isValid()) {
-    using smart_playlists::Generator;
+    // When advancing to the next track.
+    if (new_row > old_current_item_index.row()) {
+      // Move the new item one position ahead of the last item in history.
+      const int history_length = dynamic_history_length();
+      MoveItemWithoutUndo(current_item_index_.row(), history_length);
 
-    // When advancing to the next track
-    if (i > old_current_item_index.row()) {
-      // Move the new item one position ahead of the last item in the history.
-      MoveItemWithoutUndo(current_item_index_.row(), dynamic_history_length());
-
-      // Compute the number of new items that have to be inserted. This is not
-      // necessarily 1 because the user might have added or removed items
-      // manually. Note that the future excludes the current item.
+      // Calculate how many new items need to be inserted.
+      // The future excludes the current item.
       const int count = dynamic_history_length() + 1 +
                         dynamic_playlist_->GetDynamicFuture() - items_.count();
+
       if (count > 0) {
         InsertDynamicItems(count);
       }
 
-      // Shrink the history, again this is not necessarily by 1, because the
-      // user might have moved items by hand.
+      // Shrink the history if it exceeds the configured limit.
       const int remove_count =
           dynamic_history_length() - dynamic_playlist_->GetDynamicHistory();
-      if (0 < remove_count) RemoveItemsWithoutUndo(0, remove_count);
+
+      if (remove_count > 0) {
+        RemoveItemsWithoutUndo(0, remove_count);
+      }
     }
 
-    // the above actions make all commands on the undo stack invalid, so we
-    // better clear it.
+    // Dynamic playlist operations invalidate the undo history.
     undo_stack_->clear();
   }
 
+  // Record the last played item and persist the playlist.
   if (current_item_index_.isValid()) {
     last_played_item_index_ = current_item_index_;
     Save();
@@ -1790,10 +1821,17 @@ void Playlist::SetStreamMetadata(const QUrl& url, const Song& song) {
 
   if (current_item()->Url() != url) return;
 
-  // Don't update the metadata if it's only a minor change from before
-  if (current_item()->Metadata().artist() == song.artist() &&
-      current_item()->Metadata().title() == song.title())
+  const Song current = current_item()->Metadata();
+
+  const bool track_changed =
+      current.artist() != song.artist() ||
+      current.title() != song.title();
+  if (!track_changed &&
+      current.album() == song.album() &&
+      current.art_automatic() == song.art_automatic() &&
+      current.length_nanosec() == song.length_nanosec()) {
     return;
+  }
 
   current_item()->SetTemporaryMetadata(song);
   UpdateScrobblePoint();

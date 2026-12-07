@@ -1,5 +1,6 @@
 /* This file is part of Clementine.
    Copyright 2010, David Sansome <me@davidsansome.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -20,6 +21,7 @@
 
 #include <QAction>
 #include <QList>
+#include <QStringList>
 #include <QMenu>
 #include <QWidget>
 
@@ -37,9 +39,8 @@ class AlbumCoverChoiceController : public QWidget {
   Q_OBJECT
 
  public:
-  static const char* kLoadImageFileFilter;
-  static const char* kSaveImageFileFilter;
-  static const char* kAllFilesFilter;
+  static QStringList LoadImageMimeTypeFilters();
+  static QStringList SaveImageMimeTypeFilters();
 
   AlbumCoverChoiceController(QWidget* parent = nullptr);
   ~AlbumCoverChoiceController();
@@ -127,8 +128,7 @@ class AlbumCoverChoiceController : public QWidget {
   QString GetInitialPathForFileDialog(const Song& song,
                                       const QString& filename);
 
-  static bool IsKnownImageExtension(const QString& suffix);
-  static QSet<QString>* sImageExtensions;
+  static bool IsReadableImageFile(const QString& filename);
 
   Application* app_;
   AlbumCoverSearcher* cover_searcher_;

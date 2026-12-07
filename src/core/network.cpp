@@ -2,6 +2,7 @@
    Copyright 2010-2013, David Sansome <me@davidsansome.com>
    Copyright 2010-2012, 2014, John Maguire <john.maguire@gmail.com>
    Copyright 2014, Krzysztof Sobiecki <sobkas@gmail.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -193,7 +194,7 @@ RedirectFollower::RedirectFollower(QNetworkReply* first_reply,
 
 void RedirectFollower::ConnectReply(QNetworkReply* reply) {
   connect(reply, SIGNAL(readyRead()), SLOT(ReadyRead()));
-  connect(reply, SIGNAL(error(QNetworkReply::NetworkError)),
+  connect(reply, SIGNAL(errorOccurred(QNetworkReply::NetworkError)),
           SIGNAL(error(QNetworkReply::NetworkError)));
   connect(reply, SIGNAL(downloadProgress(qint64, qint64)),
           SIGNAL(downloadProgress(qint64, qint64)));

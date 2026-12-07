@@ -1,5 +1,6 @@
 /* This file is part of Clementine.
    Copyright 2010, David Sansome <me@davidsansome.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -109,7 +110,9 @@ GstEnginePipeline::GstEnginePipeline(GstEngine* engine)
       tee_(nullptr),
       tee_probe_pad_(nullptr),
       tee_audio_pad_(nullptr) {
-    if (!sElementDeleter) {
+  set_state_threadpool_.setMaxThreadCount(1);
+
+  if (!sElementDeleter) {
     sElementDeleter = new GstElementDeleter;
   }
 
@@ -181,13 +184,23 @@ QByteArray GstEnginePipeline::GstUriFromUrl(const QUrl& url) {
 GstElement* GstEnginePipeline::CreateDecodeBinFromUrl(const QUrl& url) {
   GstElement* new_bin = nullptr;
   QByteArray uri = GstUriFromUrl(url);
-  new_bin = engine_->CreateElement("uridecodebin");
+
+  // Use the modern GStreamer URI decoder.
+  new_bin = engine_->CreateElement("uridecodebin3");
   if (!new_bin) return nullptr;
+
+  g_signal_connect(new_bin, "deep-element-added",
+                   G_CALLBACK(DeepElementAddedCallback), this);
+
+  CHECKED_GCONNECT(G_OBJECT(new_bin), "pad-added",
+                   &NewPadCallback, this);
+
+  // Modern replacement for notify::source.
+  CHECKED_GCONNECT(G_OBJECT(new_bin), "source-setup",
+                   &SourceSetupCallback, this);
+
   g_object_set(G_OBJECT(new_bin), "uri", uri.constData(), nullptr);
-  CHECKED_GCONNECT(G_OBJECT(new_bin), "drained", &SourceDrainedCallback, this);
-  CHECKED_GCONNECT(G_OBJECT(new_bin), "pad-added", &NewPadCallback, this);
-  CHECKED_GCONNECT(G_OBJECT(new_bin), "notify::source", &SourceSetupCallback,
-                   this);
+
   return new_bin;
 }
 
@@ -551,8 +564,7 @@ bool GstEnginePipeline::InitAudioBin() {
   }
 
   // Create all the other elements
-  GstElement *probe_queue, *probe_converter, *probe_sink, *audio_queue,
-      *convert;
+  GstElement *probe_queue, *probe_converter, *probe_sink, *convert;
 
   queue_ = engine_->CreateElement("queue2", audiobin_);
   audioconvert_ = engine_->CreateElement("audioconvert", audiobin_);
@@ -562,7 +574,8 @@ bool GstEnginePipeline::InitAudioBin() {
   probe_converter = engine_->CreateElement("audioconvert", audiobin_);
   probe_sink = engine_->CreateElement("fakesink", audiobin_);
 
-  audio_queue = engine_->CreateElement("queue", audiobin_);
+  audio_queue_ = engine_->CreateElement("queue", audiobin_);
+  const guint64 audio_queue_max_time = 0;
   equalizer_preamp_ = engine_->CreateElement("volume", audiobin_);
   equalizer_ = engine_->CreateElement("equalizer-nbands", audiobin_);
   stereo_panorama_ = engine_->CreateElement("audiopanorama", audiobin_);
@@ -572,12 +585,18 @@ bool GstEnginePipeline::InitAudioBin() {
   capsfilter_ = engine_->CreateElement("capsfilter", audiobin_);
 
   if (!queue_ || !audioconvert_ || !tee_ || !probe_queue || !probe_converter ||
-      !probe_sink || !audio_queue || !equalizer_preamp_ || !equalizer_ ||
+      !probe_sink || !audio_queue_ || !equalizer_preamp_ || !equalizer_ ||
       !stereo_panorama_ || !volume_ || !audioscale_ || !convert ||
       !capsfilter_) {
     qLog(Error) << "Failed to create elements";
     return false;
   }
+
+  // Allow the speaker queue to hold enough audio during queue2 buffering.
+  // Buffer and byte limits remain at their GStreamer defaults.
+  g_object_set(G_OBJECT(audio_queue_),
+               "max-size-time", audio_queue_max_time,
+               nullptr);
 
   // Create the replaygain elements if it's enabled.  event_probe is the
   // audioconvert element we attach the probe to, which will change depending
@@ -691,32 +710,13 @@ bool GstEnginePipeline::InitAudioBin() {
   gst_element_link_filtered(probe_converter, probe_sink, caps16);
   gst_caps_unref(caps16);
 
-  GstPad* audiosink_probe_pad =
-    gst_element_get_static_pad(audiosink_, "sink");
-
-  gst_pad_add_probe(
-      audiosink_probe_pad,
-      GST_PAD_PROBE_TYPE_BUFFER,
-      [](GstPad*, GstPadProbeInfo* info, gpointer) {
-        GstBuffer* buffer = gst_pad_probe_info_get_buffer(info);
-
-        if (buffer &&
-            GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_DISCONT)) {
-        }
-
-        return GST_PAD_PROBE_OK;
-      },
-      nullptr, nullptr);
-
-  gst_object_unref(audiosink_probe_pad);
-
   // Link the outputs of tee to the queues on each path.
   pad = gst_element_get_static_pad(probe_queue, "sink");
   tee_probe_pad_ = gst_element_get_request_pad(tee_, "src_%u");
   gst_pad_link(tee_probe_pad_, pad);
   gst_object_unref(pad);
 
-  pad = gst_element_get_static_pad(audio_queue, "sink");
+  pad = gst_element_get_static_pad(audio_queue_, "sink");
   tee_audio_pad_ = gst_element_get_request_pad(tee_, "src_%u");
   gst_pad_link(tee_audio_pad_, pad);
   gst_object_unref(pad);
@@ -738,7 +738,7 @@ bool GstEnginePipeline::InitAudioBin() {
   // Link the analyzer output of the tee
   gst_element_link(probe_queue, probe_converter);
 
-  gst_element_link_many(audio_queue, equalizer_preamp_, equalizer_,
+  gst_element_link_many(audio_queue_, equalizer_preamp_, equalizer_,
                         stereo_panorama_, volume_, audioscale_, convert,
                         nullptr);
 
@@ -767,7 +767,6 @@ bool GstEnginePipeline::InitAudioBin() {
   gst_bus_set_sync_handler(bus, BusCallbackSync, this, nullptr);
   gst_bus_add_watch(bus, BusCallback, this);
   gst_object_unref(bus);
-
   return true;
 }
 
@@ -802,6 +801,10 @@ bool GstEnginePipeline::InitFromString(const QString& pipeline) {
 bool GstEnginePipeline::InitFromReq(const MediaPlaybackRequest& req,
                                     qint64 end_nanosec) {
   if (!Init()) return false;
+
+  GST_OBJECT_FLAG_SET(
+      GST_OBJECT(pipeline_),
+      GST_BIN_FLAG_STREAMS_AWARE);
 
   current_ = req;
   QUrl url = current_.url_;
@@ -859,45 +862,22 @@ GstEnginePipeline::~GstEnginePipeline() {
 
 gboolean GstEnginePipeline::BusCallback(GstBus*, GstMessage* msg,
                                         gpointer self) {
-  GstEnginePipeline* instance = reinterpret_cast<GstEnginePipeline*>(self);
+  auto* instance = static_cast<GstEnginePipeline*>(self);
 
-  qLogCat(Debug, "GstEnginePipelineCallbacks")
-      << instance->id() << "bus message" << GST_MESSAGE_TYPE_NAME(msg);
-
-  switch (GST_MESSAGE_TYPE(msg)) {
-    case GST_MESSAGE_ERROR:
-      instance->ErrorMessageReceived(msg);
-      break;
-
-    case GST_MESSAGE_TAG:
-      instance->TagMessageReceived(msg);
-      break;
-
-    case GST_MESSAGE_STATE_CHANGED:
-      instance->StateChangedMessageReceived(msg);
-      break;
-
-    default:
-      break;
+  if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_TAG) {
+    instance->TagMessageReceived(msg);
   }
 
-  return FALSE;
+  return TRUE;
 }
 
-GstBusSyncReply GstEnginePipeline::BusCallbackSync(GstBus*, GstMessage* msg,
-                                                   gpointer self) {
-  GstEnginePipeline* instance = reinterpret_cast<GstEnginePipeline*>(self);
-
-  qLogCat(Debug, "GstEnginePipelineCallbacks")
-      << instance->id() << "sync bus message" << GST_MESSAGE_TYPE_NAME(msg);
+GstBusSyncReply GstEnginePipeline::BusCallbackSync(
+    GstBus*, GstMessage* msg, gpointer self) {
+  auto* instance = reinterpret_cast<GstEnginePipeline*>(self);
 
   switch (GST_MESSAGE_TYPE(msg)) {
     case GST_MESSAGE_EOS:
       emit instance->EndOfStreamReached(instance->id(), false);
-      break;
-
-    case GST_MESSAGE_TAG:
-      instance->TagMessageReceived(msg);
       break;
 
     case GST_MESSAGE_ERROR:
@@ -912,9 +892,29 @@ GstBusSyncReply GstEnginePipeline::BusCallbackSync(GstBus*, GstMessage* msg,
       instance->StateChangedMessageReceived(msg);
       break;
 
-    case GST_MESSAGE_BUFFERING:
-      instance->BufferingMessageReceived(msg);
+    case GST_MESSAGE_BUFFERING: {
+      if (GST_MESSAGE_SRC(msg) != GST_OBJECT(instance->queue_)) {
+        break;
+      }
+
+      gint percent = 0;
+      GstBufferingMode mode = GST_BUFFERING_STREAM;
+
+      gst_message_parse_buffering(msg, &percent);
+      gst_message_parse_buffering_stats(
+          msg, &mode, nullptr, nullptr, nullptr);
+
+      // Handle buffering on the pipeline's Qt thread, not the
+      // GStreamer streaming thread.
+      QMetaObject::invokeMethod(
+          instance,
+          [instance, percent, mode]() {
+            instance->BufferingMessageReceived(percent, mode);
+          },
+          Qt::QueuedConnection);
+
       break;
+    }
 
     case GST_MESSAGE_STREAM_STATUS:
       instance->StreamStatusMessageReceived(msg);
@@ -1086,36 +1086,59 @@ void GstEnginePipeline::StateChangedMessageReceived(GstMessage* msg) {
   }
 }
 
-void GstEnginePipeline::BufferingMessageReceived(GstMessage* msg) {
-  // Only handle buffering messages from the queue2 element in audiobin - not
-  // the one that's created automatically by uridecodebin.
-  if (GST_ELEMENT(GST_MESSAGE_SRC(msg)) != queue_) {
+void GstEnginePipeline::BufferingMessageReceived(
+    gint percent, GstBufferingMode mode) {
+
+  // Local files don't need network buffering management.
+  if (current_.url_.isLocalFile()) {
     return;
   }
 
-  // If we are loading new next track, we don't have to pause the playback.
-  // The buffering is for the next track and not the current one.
+  // Ignore buffering messages from a preloaded next track.
   if (emit_track_ended_on_stream_start_) {
     return;
   }
 
-  int percent = 0;
-  gst_message_parse_buffering(msg, &percent);
+  const bool wants_playing =
+      requested_state_.load(std::memory_order_acquire) ==
+      GST_STATE_PLAYING;
 
-  const GstState current_state = state();
+  // Live buffering must not pause the pipeline.
+  if (mode == GST_BUFFERING_LIVE) {
+    if (buffering_) {
+      buffering_ = false;
+      emit BufferingFinished();
 
-  if (percent == 0 && current_state == GST_STATE_PLAYING && !buffering_) {
-    buffering_ = true;
-    emit BufferingStarted();
+      if (wants_playing) {
+        SetBufferingState(GST_STATE_PLAYING);
+      }
+    }
+    return;
+  }
 
-    SetState(GST_STATE_PAUSED);
-  } else if (percent == 100 && buffering_) {
+  // An intentional pause must remain a pause.
+  if (!wants_playing && !buffering_) {
+    return;
+  }
+
+  if (percent < 100) {
+    if (!buffering_) {
+      buffering_ = true;
+      emit BufferingStarted();
+      SetBufferingState(GST_STATE_PAUSED);
+    }
+
+    emit BufferingProgress(percent);
+
+  } else if (buffering_) {
     buffering_ = false;
     emit BufferingFinished();
 
-    SetState(GST_STATE_PLAYING);
-  } else if (buffering_) {
-    emit BufferingProgress(percent);
+    // Recheck playback intent before resuming.
+    if (requested_state_.load(std::memory_order_acquire) ==
+        GST_STATE_PLAYING) {
+      SetBufferingState(GST_STATE_PLAYING);
+    }
   }
 }
 
@@ -1298,9 +1321,10 @@ void GstEnginePipeline::NewPadCallback(GstElement* element, GstPad* pad,
   // Attach tracking probe before linking the pad into the running pipeline.
   gst_pad_add_probe(
       pad,
-      static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_BUFFER |
-                                   GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM |
-                                   GST_PAD_PROBE_TYPE_EVENT_FLUSH),
+      static_cast<GstPadProbeType>(
+          GST_PAD_PROBE_TYPE_BUFFER |
+          GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM |
+          GST_PAD_PROBE_TYPE_EVENT_FLUSH),
       DecodebinProbe, instance, nullptr);
 
   GstPadLinkReturn ret = gst_pad_link(pad, audiopad);
@@ -1358,39 +1382,50 @@ void GstEnginePipeline::RemoveNonAudioFakesinks(
   g_ptr_array_free(fakesinks, TRUE);
 }
 
-GstPadProbeReturn GstEnginePipeline::DecodebinProbe(GstPad* pad,
-                                                    GstPadProbeInfo* info,
-                                                    gpointer data) {
-  GstEnginePipeline* instance =
-      reinterpret_cast<GstEnginePipeline*>(data);
+void GstEnginePipeline::DeepElementAddedCallback(
+    GstBin* bin, GstBin* sub_bin, GstElement* element, gpointer self) {
+  auto* instance = reinterpret_cast<GstEnginePipeline*>(self);
+
+  if (GST_ELEMENT(bin) != instance->uridecodebin_) {
+    return;
+  }
+
+  GstElementFactory* factory = gst_element_get_factory(element);
+
+  const gchar* factory_name =
+      factory ? gst_plugin_feature_get_name(
+                    GST_PLUGIN_FEATURE(factory))
+              : nullptr;
+
+  if (factory_name &&
+      g_strcmp0(factory_name, "urisourcebin") == 0 &&
+      GST_ELEMENT(sub_bin) == instance->uridecodebin_) {
+    CHECKED_GCONNECT(G_OBJECT(element), "drained",
+                     &SourceDrainedCallback, instance);
+  }
+}
+
+GstPadProbeReturn GstEnginePipeline::DecodebinProbe(
+    GstPad* pad, GstPadProbeInfo* info, gpointer data) {
+  auto* instance = reinterpret_cast<GstEnginePipeline*>(data);
 
   const GstPadProbeType info_type = GST_PAD_PROBE_INFO_TYPE(info);
-
-  // Ignore anything arriving from a decodebin that has already been replaced.
-  // The old decodebin may still have queued buffers/events while it is being
-  // deleted. Those must not modify the shared segment state for the current
-  // decoder.
   GstObject* parent = gst_pad_get_parent(pad);
 
+  // Ignore buffers/events from a decodebin that has been replaced.
   if (!parent ||
       !GST_IS_ELEMENT(parent) ||
       GST_ELEMENT(parent) != instance->uridecodebin_) {
-    if (parent) {
-      gst_object_unref(parent);
-    }
-
+    if (parent) gst_object_unref(parent);
     return GST_PAD_PROBE_OK;
   }
 
   if (info_type & GST_PAD_PROBE_TYPE_BUFFER) {
-    // The decodebin produced a buffer. Record its end time so we can offset
-    // buffers produced by the next decodebin when transitioning to the next
-    // song.
     GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
 
     if (buffer) {
       GstClockTime timestamp = GST_BUFFER_TIMESTAMP(buffer);
-      GstClockTime duration = GST_BUFFER_DURATION(buffer);
+      const GstClockTime duration = GST_BUFFER_DURATION(buffer);
 
       if (timestamp == GST_CLOCK_TIME_NONE) {
         timestamp = instance->last_decodebin_segment_.position;
@@ -1405,7 +1440,8 @@ GstPadProbeReturn GstEnginePipeline::DecodebinProbe(GstPad* pad,
         instance->last_decodebin_segment_.position = timestamp;
       }
     }
-  } else if (info_type & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+  } else if (info_type & (GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM |
+                          GST_PAD_PROBE_TYPE_EVENT_FLUSH)) {
     GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
 
     if (!event) {
@@ -1413,22 +1449,22 @@ GstPadProbeReturn GstEnginePipeline::DecodebinProbe(GstPad* pad,
       return GST_PAD_PROBE_OK;
     }
 
-    const GstEventType event_type = GST_EVENT_TYPE(event);
+    switch (GST_EVENT_TYPE(event)) {
+      case GST_EVENT_SEGMENT:
+        gst_event_copy_segment(
+            event, &instance->last_decodebin_segment_);
+        break;
 
-    if (event_type == GST_EVENT_SEGMENT) {
-      // A new segment started. Save it so NewPadCallback() can calculate
-      // the running-time offset for the next decoder.
-      gst_event_copy_segment(
-          event, &instance->last_decodebin_segment_);
-    } else if (event_type == GST_EVENT_FLUSH_START) {
-      // A flushing seek resets the running time to 0, so remove any offset
-      // we set on this pad before.
-      gst_pad_set_offset(pad, 0);
+      case GST_EVENT_FLUSH_START:
+        gst_pad_set_offset(pad, 0);
+        break;
+
+      default:
+        break;
     }
   }
 
   gst_object_unref(parent);
-
   return GST_PAD_PROBE_OK;
 }
 
@@ -1561,13 +1597,16 @@ GstPadProbeReturn GstEnginePipeline::EventHandoffCallback(GstPad*,
   return GST_PAD_PROBE_OK;
 }
 
-void GstEnginePipeline::SourceDrainedCallback(GstURIDecodeBin* bin,
-                                              gpointer self) {
+void GstEnginePipeline::SourceDrainedCallback(
+    GstElement* source_bin, gpointer self) {
   GstEnginePipeline* instance =
       reinterpret_cast<GstEnginePipeline*>(self);
 
   // Ignore a late signal from a decoder that is no longer current.
-  if (GST_ELEMENT(bin) != instance->uridecodebin_) {
+  if (!instance->uridecodebin_ ||
+      !gst_object_has_as_ancestor(
+          GST_OBJECT(source_bin),
+          GST_OBJECT(instance->uridecodebin_))) {
     return;
   }
 
@@ -1578,11 +1617,10 @@ void GstEnginePipeline::SourceDrainedCallback(GstURIDecodeBin* bin,
   }
 }
 
-void GstEnginePipeline::SourceSetupCallback(GstURIDecodeBin* bin,
-                                            GParamSpec* pspec, gpointer self) {
+void GstEnginePipeline::SourceSetupCallback(
+    GstElement* bin, GstElement* element, gpointer self) {
   GstEnginePipeline* instance = reinterpret_cast<GstEnginePipeline*>(self);
-  GstElement* element;
-  g_object_get(bin, "source", &element, nullptr);
+  Q_UNUSED(bin);
   if (!element) {
     return;
   }
@@ -1626,8 +1664,6 @@ void GstEnginePipeline::SourceSetupCallback(GstURIDecodeBin* bin,
       gst_structure_free(gheaders);
     }
   }
-
-  g_object_unref(element);
 }
 
 void GstEnginePipeline::TransitionToNext() {
@@ -1644,7 +1680,7 @@ void GstEnginePipeline::TransitionToNext() {
   MaybeLinkDecodeToAudio();
 
   current_ = next_;
-  emit TrackChanged(current_.url_);
+  emit TrackChanged(current_.RequestUrl(), current_.MediaUrl());
   end_offset_nanosec_ = next_end_offset_nanosec_;
   next_ = MediaPlaybackRequest();
   next_beginning_offset_nanosec_ = 0;
@@ -1697,6 +1733,15 @@ GstState GstEnginePipeline::state() const {
 }
 
 QFuture<GstStateChangeReturn> GstEnginePipeline::SetState(GstState state) {
+  requested_state_.store(state, std::memory_order_release);
+
+  return ConcurrentRun::Run<GstStateChangeReturn, GstElement*, GstState>(
+      &set_state_threadpool_, &gst_element_set_state, pipeline_, state);
+}
+
+QFuture<GstStateChangeReturn> GstEnginePipeline::SetBufferingState(
+    GstState state) {
+
   return ConcurrentRun::Run<GstStateChangeReturn, GstElement*, GstState>(
       &set_state_threadpool_, &gst_element_set_state, pipeline_, state);
 }

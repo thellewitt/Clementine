@@ -9,6 +9,7 @@
    Copyright 2014, Arnaud Bienner <arnaud.bienner@gmail.com>
    Copyright 2014, Mark Furneaux <mark@romaco.ca>
    Copyright 2014, Krzysztof Sobiecki <sobkas@gmail.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -40,6 +41,7 @@
 #include "playlist/playlistitem.h"
 
 class Application;
+class IHeartMetadataAdapter;
 class MediaPlaybackRequest;
 class Scrobbler;
 
@@ -192,13 +194,13 @@ class Player : public PlayerInterface {
       NextTrackOrAlbumSelected NextTrackOrAlbum = SelectNextTrack);
   void PlayPlaylistInternal(Engine::TrackChangeFlags,
                             const QString& playlistName);
-
   void ValidMediaRequested(const MediaPlaybackRequest&);
   void InvalidMediaRequested(const MediaPlaybackRequest&);
-
   void UrlHandlerDestroyed(QObject* object);
   void HandleLoadResult(const UrlHandler::LoadResult& result);
-  void GaplessTrackChanged(const QUrl& new_track_url);
+  void GaplessTrackChanged(const QUrl& request_url, const QUrl& media_url);
+  void SyncIHeartMetadataAdapter(const QUrl& stream_url);
+  void IHeartMetadataReceived(const QUrl& original_url, const Song& metadata);
 
  private:
   // Returns true if we were supposed to stop after this track.
@@ -213,6 +215,7 @@ class Player : public PlayerInterface {
   PlaylistItemPtr current_item_;
 
   std::unique_ptr<EngineBase> engine_;
+  IHeartMetadataAdapter* iheart_metadata_adapter_;
   Engine::TrackChangeFlags stream_change_type_;
   Engine::State last_state_;
   int nb_errors_received_;

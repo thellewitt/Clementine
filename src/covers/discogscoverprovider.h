@@ -64,8 +64,6 @@ class DiscogsCoverProvider : public CoverProvider {
  private slots:
   void SearchRequestError(QNetworkReply::NetworkError error,
                           QNetworkReply* reply, int s_id);
-  void ReleaseRequestError(QNetworkReply::NetworkError error,
-                           QNetworkReply* reply, int s_id, int r_id);
   void HandleSearchReply(QNetworkReply* reply, int s_id);
   void HandleReleaseReply(QNetworkReply* reply, int s_id, int r_id);
 

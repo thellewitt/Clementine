@@ -1,5 +1,4 @@
 /* This file is part of Clementine.
-
    Copyright 2010, David Sansome <me@davidsansome.com>
    Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
@@ -24,11 +23,13 @@
 #include <QDragEnterEvent>
 #include <QFileDialog>
 #include <QGuiApplication>
+#include <QImageReader>
 #include <QImageWriter>
 #include <QLabel>
 #include <QList>
 #include <QMenu>
 #include <QMimeData>
+#include <QMimeDatabase>
 #include <QScreen>
 #include <QUrl>
 #include <QWindow>
@@ -47,15 +48,23 @@
 #include "ui/coverfromurldialog.h"
 #include "ui/iconloader.h"
 
-const char* AlbumCoverChoiceController::kLoadImageFileFilter = QT_TR_NOOP(
-    "Images (*.png *.jpg *.jpeg *.jxl *.bmp *.gif *.xpm *.pbm *.pgm *.ppm "
-    "*.xbm)");
-const char* AlbumCoverChoiceController::kSaveImageFileFilter = QT_TR_NOOP(
-    "Images (*.png *.jpg *.jpeg *.jxl *.bmp *.xpm *.pbm *.ppm *.xbm)");
-const char* AlbumCoverChoiceController::kAllFilesFilter =
-    QT_TR_NOOP("All files (*)");
+QStringList AlbumCoverChoiceController::LoadImageMimeTypeFilters() {
+  QStringList filters;
+  for (const QByteArray& mime : QImageReader::supportedMimeTypes()) {
+    filters.append(QString::fromLatin1(mime));
+  }
+  filters.append(QStringLiteral("application/octet-stream"));
+  return filters;
+}
 
-QSet<QString>* AlbumCoverChoiceController::sImageExtensions = nullptr;
+QStringList AlbumCoverChoiceController::SaveImageMimeTypeFilters() {
+  QStringList filters;
+  for (const QByteArray& mime : QImageWriter::supportedMimeTypes()) {
+    filters.append(QString::fromLatin1(mime));
+  }
+  filters.append(QStringLiteral("application/octet-stream"));
+  return filters;
+}
 
 AlbumCoverChoiceController::AlbumCoverChoiceController(QWidget* parent)
     : QWidget(parent),
@@ -111,22 +120,42 @@ QList<QAction*> AlbumCoverChoiceController::GetAllActions() {
 }
 
 QString AlbumCoverChoiceController::LoadCoverFromFile(Song* song) {
-  QString cover = QFileDialog::getOpenFileName(
-      this, tr("Load cover from disk"),
-      GetInitialPathForFileDialog(*song, QString()),
-      tr(kLoadImageFileFilter) + ";;" + tr(kAllFilesFilter));
+  QFileDialog dialog(this, tr("Load cover from disk"),
+                     GetInitialPathForFileDialog(*song, QString()));
 
-  if (cover.isNull()) return QString();
+  dialog.setFileMode(QFileDialog::ExistingFile);
+  dialog.setMimeTypeFilters(LoadImageMimeTypeFilters());
 
-  // Can we load the image?
+  if (dialog.exec() != QDialog::Accepted) return QString();
+
+  const QString cover = dialog.selectedFiles().value(0);
+  if (cover.isEmpty()) return QString();
+
   QImage image(cover);
 
   if (!image.isNull()) {
+    if (song->is_stream()) {
+      Playlist* playlist = app_->playlist_manager()->active();
+      if (!playlist) return QString();
+
+      const Song current = playlist->current_item_metadata();
+
+      if (!current.is_stream() ||
+          current.url() != song->url() ||
+          current.artist() != song->artist() ||
+          current.title() != song->title() ||
+          current.album() != song->album()) {
+        return QString();
+      }
+
+      *song = current;
+    }
+
     SaveCover(song, cover);
     return cover;
-  } else {
-    return QString();
   }
+
+  return QString();
 }
 
 void AlbumCoverChoiceController::SaveCoverToFile(const Song& song,
@@ -137,21 +166,51 @@ void AlbumCoverChoiceController::SaveCoverToFile(const Song& song,
                                         : song.effective_album()) +
       ".jpg";
 
-  QString save_filename = QFileDialog::getSaveFileName(
-      this, tr("Save album cover"),
-      GetInitialPathForFileDialog(song, initial_file_name),
-      tr(kSaveImageFileFilter) + ";;" + tr(kAllFilesFilter));
+  QFileDialog dialog(this, tr("Save album cover"),
+                     GetInitialPathForFileDialog(song, initial_file_name));
 
-  if (save_filename.isNull()) return;
+  dialog.setAcceptMode(QFileDialog::AcceptSave);
+  dialog.setFileMode(QFileDialog::AnyFile);
+  dialog.setMimeTypeFilters(SaveImageMimeTypeFilters());
 
-  QString extension = save_filename.right(4);
-  if (!extension.startsWith('.') ||
-      !QImageWriter::supportedImageFormats().contains(
-          extension.right(3).toUtf8())) {
-    save_filename.append(".jpg");
+  if (dialog.exec() != QDialog::Accepted) return;
+
+  QString save_filename = dialog.selectedFiles().value(0);
+  if (save_filename.isEmpty()) return;
+
+  // Determine the requested image format.
+  QString suffix = QFileInfo(save_filename).suffix().toLower();
+
+  // Use the selected MIME type's preferred suffix when none was supplied.
+  if (suffix.isEmpty()) {
+    QMimeDatabase mime_database;
+    suffix = mime_database.mimeTypeForName(
+        dialog.selectedMimeTypeFilter()).preferredSuffix().toLower();
+
+    if (suffix.isEmpty()) {
+      suffix = QStringLiteral("jpg");
+    }
+
+    if (save_filename.endsWith('.')) {
+      save_filename.chop(1);
+    }
+
+    save_filename += "." + suffix;
   }
 
-  image.save(save_filename);
+  QByteArray format = suffix.toLatin1();
+
+  // Fall back to JPEG if the requested format isn't supported.
+  const QList<QByteArray> supported_formats =
+      QImageWriter::supportedImageFormats();
+
+  if (!supported_formats.contains(format)) {
+    save_filename.chop(suffix.size() + 1);
+    save_filename += ".jpg";
+    format = QByteArrayLiteral("jpg");
+  }
+
+  image.save(save_filename, format.constData());
 }
 
 QString AlbumCoverChoiceController::GetInitialPathForFileDialog(
@@ -318,13 +377,13 @@ void AlbumCoverChoiceController::SaveCover(Song* song, const QString& cover) {
 
   bool current_stream_updated = false;
 
-  if (song->id() != -1) {
-    app_->library_backend()->UpdateManualAlbumArtAsync(
-        song->artist(), song->albumartist(), song->album(), cover);
-  } else if (song->is_stream()) {
+  if (song->is_stream()) {
     Playlist* playlist = app_->playlist_manager()->active();
     if (!playlist || !playlist->SetStreamArt(*song)) return;
     current_stream_updated = true;
+  } else if (song->id() != -1) {
+    app_->library_backend()->UpdateManualAlbumArtAsync(
+        song->artist(), song->albumartist(), song->album(), cover);
   } else {
     return;
   }
@@ -359,39 +418,26 @@ QString AlbumCoverChoiceController::SaveCoverInCache(const QString& artist,
   return path;
 }
 
-bool AlbumCoverChoiceController::IsKnownImageExtension(const QString& suffix) {
-  if (!sImageExtensions) {
-    sImageExtensions = new QSet<QString>();
-    (*sImageExtensions) << "png"
-                        << "jpg"
-                        << "jpeg"
-                        << "jxl"
-                        << "bmp"
-                        << "gif"
-                        << "xpm"
-                        << "pbm"
-                        << "pgm"
-                        << "ppm"
-                        << "xbm";
-  }
-
-  return sImageExtensions->contains(suffix);
+bool AlbumCoverChoiceController::IsReadableImageFile(
+    const QString& filename) {
+  return !filename.isEmpty() &&
+         !QImageReader::imageFormat(filename).isEmpty();
 }
 
 bool AlbumCoverChoiceController::CanAcceptDrag(const QDragEnterEvent* e) {
   for (const QUrl& url : e->mimeData()->urls()) {
-    const QString suffix = QFileInfo(url.toLocalFile()).suffix().toLower();
-    if (IsKnownImageExtension(suffix)) return true;
+    const QString filename = url.toLocalFile();
+    if (IsReadableImageFile(filename)) return true;
   }
   return e->mimeData()->hasImage();
 }
 
-QString AlbumCoverChoiceController::SaveCover(Song* song, const QDropEvent* e) {
+QString AlbumCoverChoiceController::SaveCover(Song* song,
+                                               const QDropEvent* e) {
   for (const QUrl& url : e->mimeData()->urls()) {
     const QString filename = url.toLocalFile();
-    const QString suffix = QFileInfo(filename).suffix().toLower();
 
-    if (IsKnownImageExtension(suffix)) {
+    if (IsReadableImageFile(filename)) {
       SaveCover(song, filename);
       return filename;
     }

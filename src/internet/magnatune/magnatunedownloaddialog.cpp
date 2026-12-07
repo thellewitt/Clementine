@@ -2,6 +2,7 @@
    Copyright 2010, 2012, David Sansome <me@davidsansome.com>
    Copyright 2011-2012, 2014, John Maguire <john.maguire@gmail.com>
    Copyright 2014, Krzysztof Sobiecki <sobkas@gmail.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -138,7 +139,7 @@ void MagnatuneDownloadDialog::DownloadNext() {
 
   current_reply_ = network_->get(QNetworkRequest(url));
 
-  connect(current_reply_, SIGNAL(error(QNetworkReply::NetworkError)),
+  connect(current_reply_, SIGNAL(errorOccurred(QNetworkReply::NetworkError)),
           SLOT(Error(QNetworkReply::NetworkError)));
   connect(current_reply_, SIGNAL(finished()), SLOT(MetadataFinished()));
 }
@@ -212,7 +213,7 @@ void MagnatuneDownloadDialog::MetadataFinished() {
   // Start the actual download
   current_reply_ = network_->get(QNetworkRequest(url));
 
-  connect(current_reply_, SIGNAL(error(QNetworkReply::NetworkError)),
+  connect(current_reply_, SIGNAL(errorOccurred(QNetworkReply::NetworkError)),
           SLOT(Error(QNetworkReply::NetworkError)));
   connect(current_reply_, SIGNAL(finished()), SLOT(DownloadFinished()));
   connect(current_reply_, SIGNAL(downloadProgress(qint64, qint64)),

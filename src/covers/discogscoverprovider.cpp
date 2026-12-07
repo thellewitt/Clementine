@@ -1,6 +1,7 @@
 /* This file is part of Clementine.
    Copyright 2012, Martin Björklund <mbj4668@gmail.com>
    Copyright 2018, Jonas Kvinge <jonas@jkvinge.net>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -19,8 +20,11 @@
 #include "discogscoverprovider.h"
 
 #include <QByteArray>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonParseError>
+#include <QJsonValue>
 #include <QList>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -130,7 +134,7 @@ void DiscogsCoverProvider::SendSearchRequest(DiscogsCoverSearchContext* s_ctx) {
   url.setQuery(url_query);
   QNetworkReply* reply = network_->get(QNetworkRequest(url));
 
-  NewClosure(reply, SIGNAL(error(QNetworkReply::NetworkError)), this,
+  NewClosure(reply, SIGNAL(errorOccurred(QNetworkReply::NetworkError)), this,
              SLOT(SearchRequestError(QNetworkReply::NetworkError,
                                      QNetworkReply*, int)),
              reply, s_ctx->id);
@@ -177,10 +181,6 @@ void DiscogsCoverProvider::SendReleaseRequest(
   url.setQuery(url_query);
   QNetworkReply* reply = network_->get(QNetworkRequest(url));
 
-  NewClosure(reply, SIGNAL(error(QNetworkReply::NetworkError)), this,
-             SLOT(ReleaseRequestError(QNetworkReply::NetworkError,
-                                      QNetworkReply*, int, int)),
-             reply, s_ctx->id, r_ctx->id);
   NewClosure(reply, SIGNAL(finished()), this,
              SLOT(HandleReleaseReply(QNetworkReply*, int, int)), reply,
              s_ctx->id, r_ctx->id);
@@ -228,55 +228,149 @@ void DiscogsCoverProvider::HandleSearchReply(QNetworkReply* reply, int s_id) {
   if (i <= 0) EndSearch(s_ctx);
 }
 
-void DiscogsCoverProvider::HandleReleaseReply(QNetworkReply* reply, int s_id,
-                                              int r_id) {
+void DiscogsCoverProvider::HandleReleaseReply(QNetworkReply* reply,
+                                              int s_id, int r_id) {
+  if (!reply) {
+    if (!requests_release_.contains(r_id)) return;
+
+    DiscogsCoverReleaseContext* r_ctx = requests_release_.value(r_id);
+
+    if (!requests_search_.contains(s_id)) {
+      EndSearch(r_ctx);
+      return;
+    }
+
+    DiscogsCoverSearchContext* s_ctx = requests_search_.value(s_id);
+
+    qLog(Error) << "Discogs: Release request returned no reply.";
+    EndSearch(s_ctx, r_ctx);
+    return;
+  }
+
+  // Capture the response before scheduling the reply for deletion.
+  const QByteArray payload = reply->readAll();
+  const QNetworkReply::NetworkError network_error = reply->error();
+  const int status =
+      reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+  const QString content_type =
+      reply->header(QNetworkRequest::ContentTypeHeader).toString();
+
   reply->deleteLater();
 
   if (!requests_release_.contains(r_id)) return;
+
   DiscogsCoverReleaseContext* r_ctx = requests_release_.value(r_id);
 
   if (!requests_search_.contains(s_id)) {
     EndSearch(r_ctx);
     return;
   }
+
   DiscogsCoverSearchContext* s_ctx = requests_search_.value(s_id);
 
-  QJsonDocument json_doc = QJsonDocument::fromJson(reply->readAll());
-  if ((json_doc.isNull()) || (!json_doc.isObject())) {
-    qLog(Error) << "Discogs: Failed to create JSON doc.";
+  // Validate the network response before attempting JSON parsing.
+  if (network_error != QNetworkReply::NoError || status != 200) {
+    qLog(Warning) << "Discogs: Release request failed:"
+                  << "HTTP" << status
+                  << "error" << network_error
+                  << "content type" << content_type
+                  << "bytes" << payload.size();
+
     EndSearch(s_ctx, r_ctx);
     return;
   }
-  QJsonObject json_obj = json_doc.object();
+
+  QJsonParseError parse_error;
+  const QJsonDocument json_doc =
+      QJsonDocument::fromJson(payload, &parse_error);
+
+  if (parse_error.error != QJsonParseError::NoError ||
+      !json_doc.isObject()) {
+    qLog(Error) << "Discogs: Failed to parse release response:"
+                << parse_error.errorString()
+                << "offset" << parse_error.offset
+                << "content type" << content_type
+                << "bytes" << payload.size();
+
+    EndSearch(s_ctx, r_ctx);
+    return;
+  }
+
+  const QJsonObject json_obj = json_doc.object();
+
   if (json_obj.isEmpty()) {
-    qLog(Error) << "Discogs: JSON object is empty.";
+    qLog(Warning) << "Discogs: Release response is empty.";
     EndSearch(s_ctx, r_ctx);
     return;
   }
 
-  QVariantMap reply_map = json_obj.toVariantMap();
-  if (!reply_map.contains("images")) {
+  const QJsonValue images_value =
+      json_obj.value(QStringLiteral("images"));
+
+  if (!images_value.isArray()) {
+    qLog(Info) << "Discogs: Release contains no images array.";
     EndSearch(s_ctx, r_ctx);
     return;
   }
 
-  QVariantList results = reply_map["images"].toList();
+  const QJsonArray images = images_value.toArray();
 
-  for (const QVariant& result : results) {
-    QVariantMap result_map = result.toMap();
+  if (images.isEmpty()) {
+    qLog(Info) << "Discogs: Release contains no images.";
+    EndSearch(s_ctx, r_ctx);
+    return;
+  }
+
+  int added = 0;
+
+  for (const QJsonValue& value : images) {
+    if (!value.isObject()) continue;
+
+    const QJsonObject image = value.toObject();
+
+    // Prefer primary artwork when Discogs identifies image types.
+    const QJsonValue type_value =
+        image.value(QStringLiteral("type"));
+
+    if (!type_value.isUndefined() && !type_value.isNull()) {
+      const QString type = type_value.toString().trimmed();
+
+      if (!type.isEmpty() &&
+          type.compare(QLatin1String("primary"),
+                       Qt::CaseInsensitive) != 0) {
+        continue;
+      }
+    }
+
+    const QString resource_url =
+        image.value(QStringLiteral("resource_url")).toString().trimmed();
+
+    if (resource_url.isEmpty()) continue;
+
+    const QUrl image_url(resource_url, QUrl::StrictMode);
+
+    if (!image_url.isValid() || image_url.isEmpty() ||
+        image_url.host().isEmpty()) {
+      continue;
+    }
+
+    const QString scheme = image_url.scheme().toLower();
+
+    if (scheme != QLatin1String("https") &&
+        scheme != QLatin1String("http")) {
+      continue;
+    }
+
     CoverSearchResult cover_result;
     cover_result.description = s_ctx->title;
+    cover_result.image_url = image_url;
 
-    if (result_map.contains("type")) {
-      QString type = result_map["type"].toString();
-      if (type != "primary") continue;
-    }
-    if (result_map.contains("resource_url")) {
-      cover_result.image_url = QUrl(result_map["resource_url"].toString());
-    }
-    if (cover_result.image_url.isEmpty()) continue;
     s_ctx->results.append(cover_result);
+    ++added;
   }
+
+  qLog(Debug) << "Discogs: Added" << added
+              << "artwork candidates for" << s_ctx->title;
 
   EndSearch(s_ctx, r_ctx);
 }
@@ -287,20 +381,6 @@ void DiscogsCoverProvider::SearchRequestError(QNetworkReply::NetworkError error,
   DiscogsCoverSearchContext* s_ctx = requests_search_.value(s_id);
 
   EndSearch(s_ctx);
-}
-
-void DiscogsCoverProvider::ReleaseRequestError(
-    QNetworkReply::NetworkError error, QNetworkReply* reply, int s_id,
-    int r_id) {
-  if (!requests_release_.contains(r_id)) return;
-  DiscogsCoverReleaseContext* r_ctx = requests_release_.value(r_id);
-
-  if (!requests_search_.contains(s_id)) {
-    EndSearch(r_ctx);
-    return;
-  }
-  DiscogsCoverSearchContext* s_ctx = requests_search_.value(s_id);
-  EndSearch(s_ctx, r_ctx);
 }
 
 void DiscogsCoverProvider::EndSearch(DiscogsCoverSearchContext* s_ctx,

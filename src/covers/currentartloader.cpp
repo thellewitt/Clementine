@@ -49,7 +49,6 @@ CurrentArtLoader::CurrentArtLoader(Application* app, QObject* parent)
 CurrentArtLoader::~CurrentArtLoader() {}
 
 void CurrentArtLoader::LoadArt(const Song& song) {
-
   last_song_ = song;
   id_ = app_->album_cover_loader()->LoadImageAsync(options_, last_song_);
 }

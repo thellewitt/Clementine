@@ -4,6 +4,7 @@
    Copyright 2011, Tyler Rhodes <tyler.s.rhodes@gmail.com>
    Copyright 2011, Paweł Bara <keirangtp@gmail.com>
    Copyright 2014, Krzysztof Sobiecki <sobkas@gmail.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -48,9 +49,8 @@ using std::sort;
 using std::unique;
 
 const char* IcecastService::kServiceName = "Icecast";
-const char* IcecastService::kDirectoryUrl =
-    "http://data.clementine-player.org/icecast-directory";
-const char* IcecastService::kHomepage = "http://dir.xiph.org/";
+const char* IcecastService::kDirectoryUrl = "https://dir.xiph.org/yp.xml";
+const char* IcecastService::kHomepage = "https://dir.xiph.org/";
 
 IcecastService::IcecastService(Application* app, InternetModel* parent)
     : InternetService(kServiceName, app, parent, parent),
@@ -271,7 +271,23 @@ IcecastBackend::Station IcecastService::ReadStation(
           reader->readElementText(QXmlStreamReader::SkipChildElements);
 
       if (name == QLatin1String("server_name")) station.name = value;
-      if (name == QLatin1String("listen_url")) station.url = QUrl(value);
+
+      if (name == QLatin1String("listen_url")) {
+        station.url = QUrl(value);
+
+        // HearMe.fm Icecast publishes its HTTP listener URL
+        // instead of the configured HTTPS stream URL.
+        if (station.url.host().compare(
+                QLatin1String("radio.hearme.fm"),
+                Qt::CaseInsensitive) == 0 &&
+            station.url.scheme().compare(
+                QLatin1String("http"), Qt::CaseInsensitive) == 0 &&
+            station.url.port() == 9250) {
+          station.url.setScheme(QStringLiteral("https"));
+          station.url.setPort(8020);
+        }
+      }
+
       if (name == QLatin1String("server_type")) station.mime_type = value;
       if (name == QLatin1String("bitrate")) station.bitrate = value.toInt();
       if (name == QLatin1String("channels")) station.channels = value.toInt();

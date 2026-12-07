@@ -1,5 +1,6 @@
 /* This file is part of Clementine.
    Copyright 2012, David Sansome <me@davidsansome.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -262,12 +263,18 @@ void AppearanceSettingsPage::UpdateColorSelectorColor(QWidget* color_selector,
 }
 
 void AppearanceSettingsPage::SelectBackgroundImage() {
-  QString selected_filename = QFileDialog::getOpenFileName(
-      this, tr("Select background image"),
-      playlist_view_background_image_filename_,
-      tr(AlbumCoverChoiceController::kLoadImageFileFilter) + ";;" +
-          tr(AlbumCoverChoiceController::kAllFilesFilter));
+  QFileDialog dialog(this, tr("Select background image"),
+                     playlist_view_background_image_filename_);
+
+  dialog.setFileMode(QFileDialog::ExistingFile);
+  dialog.setMimeTypeFilters(
+      AlbumCoverChoiceController::LoadImageMimeTypeFilters());
+
+  if (dialog.exec() != QDialog::Accepted) return;
+
+  const QString selected_filename = dialog.selectedFiles().value(0);
   if (selected_filename.isEmpty()) return;
+
   playlist_view_background_image_filename_ = selected_filename;
   ui_->background_image_filename->setText(
       playlist_view_background_image_filename_);

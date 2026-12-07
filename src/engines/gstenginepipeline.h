@@ -1,5 +1,6 @@
 /* This file is part of Clementine.
    Copyright 2010, David Sansome <me@davidsansome.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -26,6 +27,7 @@
 #include <QTimeLine>
 #include <QUrl>
 #include <memory>
+#include <atomic>
 
 #include "engine_fwd.h"
 #include "gstpipelinebase.h"
@@ -119,7 +121,7 @@ class GstEnginePipeline : public GstPipelineBase {
   void BufferingStarted();
   void BufferingProgress(int percent);
   void BufferingFinished();
-  void TrackChanged(const QUrl& new_track_url);
+  void TrackChanged(const QUrl& request_url, const QUrl& media_url);
 
  protected:
   void timerEvent(QTimerEvent*);
@@ -130,15 +132,14 @@ class GstEnginePipeline : public GstPipelineBase {
   static GstBusSyncReply BusCallbackSync(GstBus*, GstMessage*, gpointer);
   static gboolean BusCallback(GstBus*, GstMessage*, gpointer);
   static void NewPadCallback(GstElement*, GstPad*, gpointer);
-
   static void EnterprisePadCallback(GstElement*, GstPad*, gpointer);
+
   static GstPadProbeReturn HandoffCallback(GstPad*, GstPadProbeInfo*, gpointer);
-  static GstPadProbeReturn EventHandoffCallback(GstPad*, GstPadProbeInfo*,
-                                                gpointer);
+  static GstPadProbeReturn EventHandoffCallback(GstPad*, GstPadProbeInfo*, gpointer);
   static GstPadProbeReturn DecodebinProbe(GstPad*, GstPadProbeInfo*, gpointer);
-  static void SourceDrainedCallback(GstURIDecodeBin*, gpointer);
-  static void SourceSetupCallback(GstURIDecodeBin*, GParamSpec* pspec,
-                                  gpointer);
+  static void DeepElementAddedCallback(GstBin*, GstBin*, GstElement*, gpointer);
+  static void SourceDrainedCallback(GstElement*, gpointer);
+  static void SourceSetupCallback(GstElement*, GstElement*, gpointer);
   static void TaskEnterCallback(GstTask*, GThread*, gpointer);
 
   static QByteArray GstUriFromUrl(const QUrl& url);
@@ -147,7 +148,9 @@ class GstEnginePipeline : public GstPipelineBase {
   void ErrorMessageReceived(GstMessage*);
   void ElementMessageReceived(GstMessage*);
   void StateChangedMessageReceived(GstMessage*);
-  void BufferingMessageReceived(GstMessage*);
+  void BufferingMessageReceived(gint percent, GstBufferingMode mode);
+
+  QFuture<GstStateChangeReturn> SetBufferingState(GstState state);
   void StreamStatusMessageReceived(GstMessage*);
   void RemoveNonAudioFakesinks(GstElement* decode_bin);
 
@@ -156,6 +159,7 @@ class GstEnginePipeline : public GstPipelineBase {
   bool InitAudioBin();
   GstElement* CreateDecodeBinFromString(const char* pipeline);
   GstElement* CreateDecodeBinFromUrl(const QUrl& url);
+  GstElement* audio_queue_ = nullptr;
 
   void UpdateVolume();
   void UpdateEqualizer();
@@ -220,6 +224,7 @@ class GstEnginePipeline : public GstPipelineBase {
   quint64 buffer_duration_nanosec_;
   int buffer_min_fill_;
   bool buffering_;
+  std::atomic<GstState> requested_state_{GST_STATE_NULL};
 
   bool mono_playback_;
   int sample_rate_;

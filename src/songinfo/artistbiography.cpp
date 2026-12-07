@@ -64,8 +64,10 @@ void ArtistBiography::FetchInfo(int id, const Song& metadata) {
   }
 
   QUrl url(kArtistBioUrl);
+  const QString requested_artist = metadata.artist().trimmed();
+
   QUrlQuery url_query(url);
-  url_query.addQueryItem("artist", metadata.artist());
+  url_query.addQueryItem("artist", requested_artist);
   url_query.addQueryItem("lang", GetLocale());
   url.setQuery(url_query);
 
@@ -74,7 +76,7 @@ void ArtistBiography::FetchInfo(int id, const Song& metadata) {
   QNetworkRequest request(url);
   QNetworkReply* reply = network_->get(request);
 
-  NewClosure(reply, SIGNAL(finished()), [this, reply, id]() {
+  NewClosure(reply, SIGNAL(finished()), [this, reply, id, requested_artist]() {
     reply->deleteLater();
 
     QJsonDocument json_document = QJsonDocument::fromJson(reply->readAll());
@@ -82,6 +84,10 @@ void ArtistBiography::FetchInfo(int id, const Song& metadata) {
 
     QString body = response["articleBody"].toString();
     QString url = response["url"].toString();
+
+    qLog(Info) << "Biography response:"
+               << "requested artist:" << requested_artist
+               << "resolved URL:" << url;
 
     CountdownLatch* latch = new CountdownLatch;
 

@@ -2,6 +2,7 @@
  *   Copyright (C) 2003-2005 by Mark Kretschmann <markey@web.de>           *
  *   Copyright (C) 2005 by Jakub Stachowski <qbast@go2.pl>                 *
  *   Portions Copyright (C) 2006 Paul Cifarelli <paul@cifarelli.net>       *
+ *   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>         *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
  *   it under the terms of the GNU General Public License as published by  *
@@ -153,7 +154,7 @@ class GstEngine : public Engine::Base, public BufferConsumer {
 
  private slots:
   void EndOfStreamReached(int pipeline_id, bool has_next_track);
-  void PipelineTrackChanged(const QUrl& new_track_url);
+  void PipelineTrackChanged(const QUrl& request_url, const QUrl& media_url);
   void HandlePipelineError(int pipeline_id, const QString& message, int domain,
                            int error_code);
   void NewMetaData(int pipeline_id, const Engine::SimpleMetaBundle& bundle);

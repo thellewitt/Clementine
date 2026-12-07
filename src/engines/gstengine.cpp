@@ -96,7 +96,6 @@ const char* GstEngine::kHypnotoadPipeline =
     "equalizer-10bands "
     "band0=-24 band1=-3 band2=7.5 band3=12 band4=8 "
     "band5=6 band6=5 band7=6 band8=0 band9=-24";
-
 const char* GstEngine::kEnterprisePipeline = R"(
     audiomixer name=dynamic !
     equalizer-10bands
@@ -166,8 +165,10 @@ bool GstEngine::Init() {
   // Gstreamer only reads it on init, so make sure it's set now.
   QByteArray path = qgetenv("GST_DEBUG_DUMP_DOT_DIR");
   if (path.isEmpty()) {
-    path = QDir::currentPath().toUtf8();
-    qputenv("GST_DEBUG_DUMP_DOT_DIR", path);
+  path = QDir::homePath().toUtf8() +
+         "/.cache/Clementine/gstreamer.cache";
+  QDir().mkpath(QString::fromUtf8(path));
+  qputenv("GST_DEBUG_DUMP_DOT_DIR", path);
   }
 
   initialising_ = QtConcurrent::run(&GstEngine::InitialiseGstreamer, this);
@@ -882,8 +883,8 @@ shared_ptr<GstEnginePipeline> GstEngine::CreatePipeline() {
 
   connect(ret.get(), SIGNAL(EndOfStreamReached(int, bool)),
           SLOT(EndOfStreamReached(int, bool)));
-  connect(ret.get(), SIGNAL(TrackChanged(QUrl)),
-        this, SLOT(PipelineTrackChanged(QUrl)));
+  connect(ret.get(), SIGNAL(TrackChanged(QUrl, QUrl)),
+          this, SLOT(PipelineTrackChanged(QUrl, QUrl)));
   connect(ret.get(), SIGNAL(Error(int, QString, int, int)),
           SLOT(HandlePipelineError(int, QString, int, int)));
   connect(ret.get(), SIGNAL(MetadataFound(int, Engine::SimpleMetaBundle)),
@@ -1087,7 +1088,8 @@ void GstEngine::NewDebugConsole(Console* console) {
   console->AddPage(new GstEngineDebug(this), "GstEngine");
 }
 
-void GstEngine::PipelineTrackChanged(const QUrl& new_track_url) {
+void GstEngine::PipelineTrackChanged(const QUrl& request_url,
+                                     const QUrl& media_url) {
   gapless_track_changed_pending_ = true;
-  emit TrackChanged(new_track_url);
+  emit TrackChanged(request_url, media_url);
 }

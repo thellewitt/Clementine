@@ -1,5 +1,6 @@
 /* This file is part of Clementine.
    Copyright 2010, David Sansome <me@davidsansome.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -110,7 +111,7 @@ class Base : public QObject {
   void TrackAboutToEnd();
 
   void TrackEnded();
-  void TrackChanged(const QUrl& new_track_url);
+  void TrackChanged(const QUrl& request_url, const QUrl& media_url);
 
   void FadeoutFinishedSignal();
 

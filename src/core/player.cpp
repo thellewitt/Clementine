@@ -10,6 +10,7 @@
    Copyright 2013, Kevin Cox <kevincox.ca@gmail.com>
    Copyright 2014, Mark Furneaux <mark@romaco.ca>
    Copyright 2014, Krzysztof Sobiecki <sobkas@gmail.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -40,6 +41,7 @@
 #include "core/urlhandler.h"
 #include "engines/enginebase.h"
 #include "engines/gstengine.h"
+#include "internet/iheart/iheartmetadataadapter.h"
 #include "internet/lastfm/lastfmservice.h"
 #include "library/librarybackend.h"
 #include "playlist/playlist.h"
@@ -55,6 +57,7 @@ Player::Player(Application* app, QObject* parent)
       app_(app),
       lastfm_(nullptr),
       engine_(new GstEngine(app_)),
+      iheart_metadata_adapter_(new IHeartMetadataAdapter(this)),
       stream_change_type_(Engine::First),
       last_state_(Engine::Empty),
       nb_errors_received_(0),
@@ -63,15 +66,16 @@ Player::Player(Application* app, QObject* parent)
       menu_previousmode_(PreviousBehaviour_DontRestart),
       seek_step_sec_(10) {
   settings_.beginGroup("Player");
-
   SetVolume(settings_.value("volume", 50).toInt());
-
   connect(engine_.get(), SIGNAL(Error(QString)), SIGNAL(Error(QString)));
-
   connect(engine_.get(), SIGNAL(ValidMediaRequested(MediaPlaybackRequest)),
           SLOT(ValidMediaRequested(MediaPlaybackRequest)));
   connect(engine_.get(), SIGNAL(InvalidMediaRequested(MediaPlaybackRequest)),
           SLOT(InvalidMediaRequested(MediaPlaybackRequest)));
+  connect(iheart_metadata_adapter_,
+          &IHeartMetadataAdapter::StreamMetadataFound,
+          this,
+          &Player::IHeartMetadataReceived);
 }
 
 Player::~Player() {}
@@ -99,8 +103,8 @@ void Player::Init() {
           SLOT(EngineStateChanged(Engine::State)));
   connect(engine_.get(), SIGNAL(TrackAboutToEnd()), SLOT(TrackAboutToEnd()));
   connect(engine_.get(), SIGNAL(TrackEnded()), SLOT(TrackEnded()));
-  connect(engine_.get(), SIGNAL(TrackChanged(QUrl)),
-        SLOT(GaplessTrackChanged(QUrl)));
+  connect(engine_.get(), SIGNAL(TrackChanged(QUrl, QUrl)),
+          SLOT(GaplessTrackChanged(QUrl, QUrl)));
   connect(engine_.get(), SIGNAL(MetaData(Engine::SimpleMetaBundle)),
           SLOT(EngineMetadataReceived(Engine::SimpleMetaBundle)));
 
@@ -168,6 +172,7 @@ void Player::HandleLoadResult(const UrlHandler::LoadResult& result) {
                     item->Metadata().end_nanosec());
 
       current_item_ = item;
+      SyncIHeartMetadataAdapter(result.media_url_);
       loading_async_ = QUrl();
       break;
     }
@@ -370,20 +375,35 @@ void Player::PlayPause() {
   }
 }
 
-void Player::GaplessTrackChanged(const QUrl& new_track_url) {
+void Player::GaplessTrackChanged(const QUrl& request_url,
+                                 const QUrl& media_url) {
   Playlist* playlist = app_->playlist_manager()->active();
+  if (!playlist) return;
 
   for (int row = 0; row < playlist->rowCount(); ++row) {
-    if (playlist->item_at(row)->Metadata().url() == new_track_url) {
-      playlist->set_current_row(row);
-      current_item_ = playlist->current_item();
+    PlaylistItemPtr item = playlist->item_at(row);
 
-      return;
-    }
+    if (!item || item->Url() != request_url) continue;
+
+    playlist->set_current_row(row);
+    current_item_ = playlist->current_item();
+
+    SyncIHeartMetadataAdapter(media_url);
+    return;
   }
 
   qLog(Warning) << "GaplessTrackChanged: could not find"
-                << new_track_url;
+                << "request URL:" << request_url
+                << "media URL:" << media_url;
+}
+
+void Player::SyncIHeartMetadataAdapter(const QUrl& stream_url) {
+  if (!current_item_ || stream_url.isEmpty()) {
+    iheart_metadata_adapter_->Stop();
+    return;
+  }
+
+  iheart_metadata_adapter_->Start(stream_url, current_item_->Url());
 }
 
 void Player::RestartOrPrevious() {
@@ -393,6 +413,7 @@ void Player::RestartOrPrevious() {
 }
 
 void Player::Stop(bool stop_after) {
+  iheart_metadata_adapter_->Stop();
   lastfm_->Scrobble();
 
   engine_->Stop(stop_after);
@@ -505,6 +526,7 @@ void Player::PlayAt(int index, Engine::TrackChangeFlags change,
   current_item_ = app_->playlist_manager()->active()->current_item();
 
   const QUrl url = current_item_->Url();
+  SyncIHeartMetadataAdapter(url);
 
   if (url_handlers_.contains(url.scheme())) {
     // It's already loading
@@ -561,9 +583,16 @@ void Player::SeekBackward() {
   SeekTo(engine()->position_nanosec() / kNsecPerSec - seek_step_sec_);
 }
 
-void Player::EngineMetadataReceived(const Engine::SimpleMetaBundle& bundle) {
-  PlaylistItemPtr item = app_->playlist_manager()->active()->current_item();
+void Player::EngineMetadataReceived(
+    const Engine::SimpleMetaBundle& bundle) {
+  Playlist* playlist = app_->playlist_manager()->active();
+  if (!playlist) return;
+
+  PlaylistItemPtr item = playlist->current_item();
   if (!item) return;
+
+  // Prefer iHeart track-history metadata while the adapter is active.
+  if (iheart_metadata_adapter_->IsActive()) return;
 
   Engine::SimpleMetaBundle bundle_copy = bundle;
 
@@ -578,11 +607,9 @@ void Player::EngineMetadataReceived(const Engine::SimpleMetaBundle& bundle) {
     }
   }
 
-  // Maybe the metadata from icycast has "Artist - Title" shoved
-  // together in the title field.
+  // Split combined Artist - Title metadata.
   const int dash_pos = bundle_copy.title.indexOf('-');
   if (dash_pos != -1 && bundle_copy.artist.isEmpty()) {
-    // Split on " - " if it exists, otherwise split on "-".
     const int space_dash_pos = bundle_copy.title.indexOf(" - ");
     if (space_dash_pos != -1) {
       bundle_copy.artist = bundle_copy.title.left(space_dash_pos).trimmed();
@@ -596,10 +623,85 @@ void Player::EngineMetadataReceived(const Engine::SimpleMetaBundle& bundle) {
   Song song = item->Metadata();
   song.MergeFromSimpleMetaBundle(bundle_copy);
 
-  // Ignore useless metadata
   if (song.title().isEmpty() && song.artist().isEmpty()) return;
 
-  app_->playlist_manager()->active()->SetStreamMetadata(item->Url(), song);
+  playlist->SetStreamMetadata(item->Url(), song);
+}
+
+void Player::IHeartMetadataReceived(
+    const QUrl& original_url, const Song& metadata) {
+
+  qLog(Debug) << "Player received iHeart metadata:"
+              << original_url
+              << metadata.artist()
+              << metadata.title()
+              << metadata.art_automatic();
+
+  Playlist* playlist = app_->playlist_manager()->active();
+
+  if (!playlist) {
+    qLog(Warning) << "iHeart metadata rejected: no active playlist";
+    return;
+  }
+
+  PlaylistItemPtr item = playlist->current_item();
+
+  if (!item) {
+    qLog(Warning) << "iHeart metadata rejected: no current item";
+    return;
+  }
+
+  if (item->Url() != original_url) {
+    qLog(Warning) << "iHeart metadata URL mismatch:"
+                  << "received:" << original_url
+                  << "current:" << item->Url();
+    return;
+  }
+
+  if (!metadata.is_valid() || !metadata.is_stream()) {
+    qLog(Warning) << "iHeart metadata invalid:"
+                  << "valid:" << metadata.is_valid()
+                  << "stream:" << metadata.is_stream();
+    return;
+  }
+
+  Song updated = item->Metadata();
+
+  const bool track_changed =
+      (!metadata.title().isEmpty() &&
+       updated.title() != metadata.title()) ||
+      (!metadata.artist().isEmpty() &&
+       updated.artist() != metadata.artist());
+
+  if (track_changed) {
+    // New track: replace metadata to avoid carrying over old track details.
+    updated.set_title(metadata.title());
+    updated.set_artist(metadata.artist());
+    updated.set_album(metadata.album());
+    updated.set_art_automatic(metadata.art_automatic());
+    updated.set_length_nanosec(metadata.length_nanosec());
+  } else {
+    // Same track: enrich metadata without discarding existing information.
+    if (!metadata.title().isEmpty())
+      updated.set_title(metadata.title());
+
+    if (!metadata.artist().isEmpty())
+      updated.set_artist(metadata.artist());
+
+    if (!metadata.album().isEmpty())
+      updated.set_album(metadata.album());
+
+    if (!metadata.art_automatic().isEmpty())
+      updated.set_art_automatic(metadata.art_automatic());
+
+    if (metadata.length_nanosec() > 0)
+      updated.set_length_nanosec(metadata.length_nanosec());
+  }
+
+  qLog(Info) << "iHeart applying playlist metadata:"
+             << updated.artist() << "-" << updated.title();
+
+  playlist->SetStreamMetadata(original_url, updated);
 }
 
 PlaylistItemPtr Player::GetItemAt(int pos) const {

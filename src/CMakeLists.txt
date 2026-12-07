@@ -187,6 +187,7 @@ set(SOURCES
   internet/icecast/icecastfilterwidget.cpp
   internet/icecast/icecastmodel.cpp
   internet/icecast/icecastservice.cpp
+  internet/iheart/iheartmetadataadapter.cpp
   internet/core/internetmodel.cpp
   internet/core/internetplaylistitem.cpp
   internet/core/internetservice.cpp
@@ -516,6 +517,7 @@ set(HEADERS
   internet/icecast/icecastfilterwidget.h
   internet/icecast/icecastmodel.h
   internet/icecast/icecastservice.h
+  internet/iheart/iheartmetadataadapter.h
   internet/core/internetmimedata.h
   internet/core/internetmodel.h
   internet/core/internetservice.h
