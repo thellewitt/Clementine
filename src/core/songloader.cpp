@@ -34,6 +34,7 @@
 #include "config.h"
 #include "core/logging.h"
 #include "core/player.h"
+#include "core/remotem3uhandler.h"
 #include "core/signalchecker.h"
 #include "core/song.h"
 #include "core/tagreaderclient.h"
@@ -350,7 +351,12 @@ void SongLoader::StopTypefind() {
     // Parse the playlist
     QBuffer buf(&buffer_);
     buf.open(QIODevice::ReadOnly);
-    songs_ = parser_->Load(&buf);
+    if (parser_->name() == "M3U" && !url_.isLocalFile()) {
+      RemoteM3UHandler handler(library_);
+      songs_ = handler.Load(&buf, url_);
+    } else {
+      songs_ = parser_->Load(&buf);
+    }
   } else if (success_ && is_podcast_) {
     qLog(Debug) << "Parsing" << url_ << "as a podcast";
 
@@ -452,6 +458,7 @@ void SongLoader::TypeFound(GstElement*, uint, GstCaps* caps, void* self) {
   qLog(Debug) << "Mime type is" << instance->mime_type_;
   if (instance->mime_type_ == "text/plain" ||
       instance->mime_type_ == "text/uri-list" ||
+      RemoteM3UHandler::CanHandle(instance->url_, instance->mime_type_) ||
       instance->podcast_parser_->supported_mime_types().contains(
           instance->mime_type_)) {
     // Yeah it might be a playlist, let's get some data and have a better look
@@ -575,8 +582,19 @@ void SongLoader::EndOfStreamReached() {
 
 void SongLoader::MagicReady() {
   qLog(Debug) << Q_FUNC_INFO;
-  parser_ = playlist_parser_->ParserForMagic(buffer_, mime_type_);
   is_podcast_ = false;
+
+  // HLS manifests are M3U-based but must be played as a single stream.
+  if (buffer_.contains("#EXT-X-")) {
+    parser_ = nullptr;
+    StopTypefindAsync(true);
+    return;
+  }
+
+  parser_ = playlist_parser_->ParserForMagic(buffer_, mime_type_);
+  if (!parser_ && RemoteM3UHandler::CanHandle(url_, mime_type_)) {
+    parser_ = playlist_parser_->ParserForExtension("m3u");
+  }
 
   if (!parser_) {
     // Maybe it's a podcast?
@@ -654,6 +672,25 @@ bool SongLoader::LoadRemotePlaylist(const QUrl& url) {
   // Now we check if there is a parser that can handle that MIME type.
   QString mime_type =
       headers_reply->header(QNetworkRequest::ContentTypeHeader).toString();
+
+  if (RemoteM3UHandler::CanHandle(url, mime_type)) {
+    QNetworkReply* const data_reply = manager.get(req);
+    WaitForSignal(data_reply, SIGNAL(finished()));
+
+    if (data_reply->error() != QNetworkReply::NoError) {
+      qLog(Error) << url.toString() << data_reply->errorString();
+      return false;
+    }
+
+    // HLS manifests must be passed to GStreamer as streams, not parsed.
+    if (data_reply->peek(PlaylistParser::kMagicSize).contains("#EXT-X-")) {
+      return false;
+    }
+
+    RemoteM3UHandler handler(library_);
+    songs_ = handler.Load(data_reply, data_reply->url());
+    return true;
+  }
 
   ParserBase* const parser = playlist_parser_->ParserForMimeType(mime_type);
   if (parser == nullptr) {

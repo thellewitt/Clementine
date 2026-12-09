@@ -1,5 +1,6 @@
 /* This file is part of Clementine.
    Copyright 2021, Fabio Bas <ctrlaltca@gmail.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -24,6 +25,11 @@
 #include <QMenu>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QDnsLookup>
+#include <QHostInfo>
+#include <QRandomGenerator>
+#include <algorithm>
+#include <random>
 #include <QtDebug>
 
 #include "core/application.h"
@@ -139,7 +145,7 @@ RadioBrowserService::RadioBrowserService(Application* app,
       root_(nullptr),
       station_menu_(nullptr),
       add_to_saved_radio_action_(nullptr),
-      network_(new NetworkAccessManager(this)),
+      network_(new NetworkAccessManager(10000, this)),
       url_handler_(new RadioBrowserUrlHandler(app, this, this)),
       homepage_url_(QUrl("https://www.radio-browser.info")),
       icon_(IconLoader::Load("radiobrowser", IconLoader::Provider)) {
@@ -205,12 +211,12 @@ void RadioBrowserService::RefreshCategory(QStandardItem* item) {
                                .arg(main_server_url_);
   QUrl url(determined_url);
 
-  QNetworkReply* reply = network_->get(QNetworkRequest(url));
   int task_id = app_->task_manager()->StartTask(tr("Getting channels"));
 
-  connect(reply, &QNetworkReply::finished, [=] {
+  Get(url, [=](QNetworkReply* reply) {
     app_->task_manager()->SetTaskFinished(task_id);
     reply->deleteLater();
+
     QJsonDocument document = ParseJsonReply(reply);
     if (document.isNull()) {
       LastRequestFailed();
@@ -220,6 +226,7 @@ void RadioBrowserService::RefreshCategory(QStandardItem* item) {
     QStringList list;
     QJsonArray contents = document.array();
     qLog(Debug) << "RadioBrowser station list found:" << contents.size();
+
     for (const QJsonValue& c : contents) {
       QJsonObject item = c.toObject();
       list << item["name"].toString();
@@ -236,16 +243,19 @@ void RadioBrowserService::RefreshCategoryItem(QStandardItem* item) {
   }
 
   QStandardItem* parent = item->parent();
+  const QString encoded_tag =
+      QString::fromLatin1(QUrl::toPercentEncoding(item->text()));
+
   QString determined_url = parent->data(RadioBrowserService::Role_ItemsUrl)
-                               .toString()
-                               .arg(main_server_url_, item->text());
+                                .toString()
+                                .arg(main_server_url_, encoded_tag);
   QUrl url(determined_url);
 
-  QNetworkReply* reply = network_->get(QNetworkRequest(url));
   int task_id = app_->task_manager()->StartTask(tr("Getting channels"));
 
-  connect(reply, &QNetworkReply::finished,
-          [=] { this->RefreshStreamsFinished(reply, task_id, item); });
+  Get(url, [=](QNetworkReply* reply) {
+    this->RefreshStreamsFinished(reply, task_id, item);
+  });
 }
 
 void RadioBrowserService::RefreshTop100(QStandardItem* item) {
@@ -259,11 +269,11 @@ void RadioBrowserService::RefreshTop100(QStandardItem* item) {
                                .arg(main_server_url_);
   QUrl url(determined_url);
 
-  QNetworkReply* reply = network_->get(QNetworkRequest(url));
   int task_id = app_->task_manager()->StartTask(tr("Getting channels"));
 
-  connect(reply, &QNetworkReply::finished,
-          [=] { this->RefreshStreamsFinished(reply, task_id, item); });
+  Get(url, [=](QNetworkReply* reply) {
+    this->RefreshStreamsFinished(reply, task_id, item);
+  });
 }
 
 void RadioBrowserService::ShowContextMenu(const QPoint& global_pos) {
@@ -378,6 +388,256 @@ bool RadioBrowserService::EnsureServerConfig() {
   return !main_server_url_.isEmpty();
 }
 
+void RadioBrowserService::DiscoverServers() {
+  if (server_discovery_started_) return;
+
+  server_discovery_started_ = true;
+  pending_dns_lookups_ = 2;
+
+  const QDnsLookup::Type record_types[] = {
+      QDnsLookup::A, QDnsLookup::AAAA};
+
+  for (const QDnsLookup::Type type : record_types) {
+    QDnsLookup* lookup = new QDnsLookup(
+        type, QStringLiteral("all.api.radio-browser.info"), this);
+
+    connect(lookup, &QDnsLookup::finished, this, [this, lookup] {
+      if (lookup->error() != QDnsLookup::NoError) {
+        qLog(Debug) << "RadioBrowser DNS lookup failed:"
+                    << lookup->errorString();
+      } else {
+        for (const QDnsHostAddressRecord& record :
+             lookup->hostAddressRecords()) {
+          const QString ip = record.value().toString();
+
+          if (discovered_server_addresses_.contains(ip)) continue;
+
+          discovered_server_addresses_.append(ip);
+          ++pending_reverse_lookups_;
+
+          QHostInfo::lookupHost(
+              ip, this, [this, ip](const QHostInfo& reverse_info) {
+                if (reverse_info.error() == QHostInfo::NoError) {
+                  QString hostname = reverse_info.hostName().trimmed();
+
+                  while (hostname.endsWith('.')) hostname.chop(1);
+
+                  hostname = hostname.toLower();
+
+                  if (hostname.endsWith(
+                          QStringLiteral(".api.radio-browser.info")) &&
+                      hostname !=
+                          QStringLiteral("all.api.radio-browser.info")) {
+                    const QString server_url =
+                        QStringLiteral("https://%1").arg(hostname);
+
+                    if (!discovered_server_urls_.contains(server_url)) {
+                      discovered_server_urls_.append(server_url);
+
+                      qLog(Debug) << "RadioBrowser discovered server:"
+                                  << server_url;
+                    }
+                  }
+                } else {
+                  qLog(Debug) << "RadioBrowser reverse DNS failed:"
+                              << ip << reverse_info.errorString();
+                }
+
+                --pending_reverse_lookups_;
+                MaybeFinishServerDiscovery();
+              });
+        }
+      }
+
+      lookup->deleteLater();
+      --pending_dns_lookups_;
+      MaybeFinishServerDiscovery();
+    });
+
+    lookup->lookup();
+  }
+}
+
+void RadioBrowserService::MaybeFinishServerDiscovery() {
+  if (!server_discovery_started_ || server_discovery_finished_ ||
+      pending_dns_lookups_ > 0 || pending_reverse_lookups_ > 0) {
+    return;
+  }
+
+  server_discovery_finished_ = true;
+  server_urls_ = discovered_server_urls_;
+
+  std::mt19937 generator(QRandomGenerator::global()->generate());
+  std::shuffle(server_urls_.begin(), server_urls_.end(), generator);
+
+  // Use the shared endpoint over HTTP only as a last resort.
+  // Its shared DNS address does not support HTTPS.
+  QUrl fallback_url(main_server_url_);
+  fallback_url.setScheme(QStringLiteral("http"));
+  fallback_url.setPort(-1);
+
+  const QString fallback_server_url = fallback_url.toString();
+
+  if (!server_urls_.contains(fallback_server_url)) {
+    server_urls_.append(fallback_server_url);
+  }
+
+  // Prefer the last server that responded successfully.
+  if (!preferred_server_url_.isEmpty() &&
+      server_urls_.removeOne(preferred_server_url_)) {
+    server_urls_.prepend(preferred_server_url_);
+  }
+
+  qLog(Debug) << "RadioBrowser server discovery finished:"
+              << server_urls_;
+
+  StartPendingRequests();
+}
+
+void RadioBrowserService::StartPendingRequests() {
+  const QList<PendingRequest> requests = pending_requests_;
+  pending_requests_.clear();
+
+  for (const PendingRequest& request : requests) {
+    QStringList servers = server_urls_;
+
+    if (!preferred_server_url_.isEmpty() &&
+        servers.removeOne(preferred_server_url_)) {
+      servers.prepend(preferred_server_url_);
+    }
+
+    GetFromServer(request.url, servers, 0, request.callback);
+  }
+}
+
+void RadioBrowserService::Get(const QUrl& url, ReplyCallback callback) {
+  const QUrl configured_server(main_server_url_);
+  const bool use_discovery =
+      configured_server.host().compare(
+          QStringLiteral("all.api.radio-browser.info"),
+          Qt::CaseInsensitive) == 0;
+
+  // Respect explicitly configured servers.
+  if (!use_discovery) {
+    QNetworkReply* reply = network_->get(QNetworkRequest(url));
+
+    connect(reply, &QNetworkReply::finished, this,
+            [reply, callback] {
+              if (callback) callback(reply);
+            });
+    return;
+  }
+
+  // Queue requests until server discovery completes.
+  if (!server_discovery_finished_) {
+    pending_requests_.append({url, callback});
+
+    if (!server_discovery_started_) {
+      DiscoverServers();
+    }
+    return;
+  }
+
+  QStringList servers = server_urls_;
+
+  if (!preferred_server_url_.isEmpty() &&
+      servers.removeOne(preferred_server_url_)) {
+    servers.prepend(preferred_server_url_);
+  }
+
+  GetFromServer(url, servers, 0, callback);
+}
+
+void RadioBrowserService::GetFromServer(
+    const QUrl& url, const QStringList& servers, int server_index,
+    ReplyCallback callback) {
+
+  // Fall back to the shared endpoint if no mirror is available.
+  if (server_index >= servers.size()) {
+    QUrl fallback_url(url);
+
+    if (fallback_url.host().compare(
+            QStringLiteral("all.api.radio-browser.info"),
+            Qt::CaseInsensitive) == 0) {
+      fallback_url.setScheme(QStringLiteral("http"));
+      fallback_url.setPort(-1);
+    }
+
+    qLog(Warning) << "RadioBrowser falling back to shared endpoint:"
+                  << fallback_url;
+
+    QNetworkReply* reply =
+        network_->get(QNetworkRequest(fallback_url));
+
+    connect(reply, &QNetworkReply::finished, this,
+            [reply, callback] {
+              if (callback) callback(reply);
+            });
+    return;
+  }
+
+  const QString server = servers.at(server_index);
+  const QUrl server_url(server);
+
+  QUrl request_url(url);
+  request_url.setScheme(server_url.scheme());
+  request_url.setHost(server_url.host());
+  request_url.setPort(server_url.port());
+
+  qLog(Debug) << "RadioBrowser requesting:" << request_url;
+
+  QNetworkReply* reply =
+      network_->get(QNetworkRequest(request_url));
+
+  connect(reply, &QNetworkReply::finished, this,
+          [this, reply, url, servers, server_index, callback] {
+    const int status =
+        reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+
+    const bool retryable =
+        (status == 0 && reply->error() != QNetworkReply::NoError) ||
+        status == 408 || status == 429 ||
+        (status >= 500 && status <= 599);
+
+    if (retryable) {
+      // Don't keep preferring a mirror that just failed.
+      if (servers.at(server_index) == preferred_server_url_) {
+        preferred_server_url_.clear();
+      }
+
+      if (server_index + 1 < servers.size()) {
+        qLog(Warning) << "RadioBrowser request failed on"
+                      << servers.at(server_index)
+                      << "HTTP status:" << status
+                      << reply->errorString()
+                      << "- trying another server";
+
+        reply->deleteLater();
+
+        GetFromServer(url, servers, server_index + 1, callback);
+        return;
+      }
+
+      qLog(Warning) << "RadioBrowser exhausted available servers."
+                    << "Last server:" << servers.at(server_index)
+                    << "HTTP status:" << status
+                    << reply->errorString();
+    }
+
+    // Remember successful HTTPS mirrors only.
+    if (reply->error() == QNetworkReply::NoError &&
+        QUrl(servers.at(server_index)).scheme() ==
+            QStringLiteral("https")) {
+      preferred_server_url_ = servers.at(server_index);
+
+      qLog(Debug) << "RadioBrowser preferred server:"
+                  << preferred_server_url_;
+    }
+
+    if (callback) callback(reply);
+  });
+}
+
 void RadioBrowserService::LastRequestFailed() { ShowConfig(); }
 
 void RadioBrowserService::ShowConfig() {
@@ -389,17 +649,19 @@ void RadioBrowserService::Search(int search_id, const QString& query,
   QString determined_url = SearchUrl.arg(main_server_url_, query).arg(limit);
   QUrl url(determined_url);
 
-  QNetworkReply* reply = network_->get(QNetworkRequest(url));
   int task_id = app_->task_manager()->StartTask(tr("Getting channels"));
 
-  connect(reply, &QNetworkReply::finished, [=] {
+  Get(url, [=](QNetworkReply* reply) {
     app_->task_manager()->SetTaskFinished(task_id);
     reply->deleteLater();
+
     QJsonDocument document = ParseJsonReply(reply);
 
     StreamList list;
     QJsonArray contents = document.array();
+
     qLog(Debug) << "RadioBrowser station list found:" << contents.size();
+
     for (const QJsonValue& c : contents) {
       QJsonObject item = c.toObject();
       ReadStation(item, &list, url_handler_);
@@ -416,10 +678,9 @@ void RadioBrowserService::ResolveStationUrl(
       StationDetailsUrl.arg(main_server_url_, original_url.path());
   QUrl url(determined_url);
 
-  QNetworkReply* reply = network_->get(QNetworkRequest(url));
   int task_id = app_->task_manager()->StartTask(tr("Getting station"));
 
-  connect(reply, &QNetworkReply::finished, [=, this] {
+  Get(url, [=, this](QNetworkReply* reply) {
     app_->task_manager()->SetTaskFinished(task_id);
     reply->deleteLater();
 
@@ -481,9 +742,10 @@ void RadioBrowserService::SongChangeRequestProcessed(const QUrl& url,
   // inform the server that the station is playing
   QString determined_url = PlayClickUrl.arg(main_server_url_, url.path());
   QUrl playUrl(determined_url);
-  QNetworkReply* playReply = network_->get(QNetworkRequest(playUrl));
-  connect(playReply, &QNetworkReply::finished,
-          [=] { playReply->deleteLater(); });
+
+  Get(playUrl, [](QNetworkReply* reply) {
+    reply->deleteLater();
+  });
 }
 
 void RadioBrowserService::AddToSavedRadio(bool checked) {

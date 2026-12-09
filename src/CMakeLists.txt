@@ -109,6 +109,7 @@ set(SOURCES
   core/player.cpp
   core/qtfslistener.cpp
   core/qxtglobalshortcutbackend.cpp
+  core/remotem3uhandler.cpp
   core/scopedtransaction.cpp
   core/settingsprovider.cpp
   core/signalchecker.cpp
@@ -461,6 +462,7 @@ set(HEADERS
   core/organise.h
   core/player.h
   core/qtfslistener.h
+  core/remotem3uhandler.h
   core/sleepinhibitor.h
   core/songloader.h
   core/tagreaderclient.h

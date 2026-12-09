@@ -49,6 +49,16 @@
 #include "playlist/playlistmanager.h"
 
 using std::shared_ptr;
+namespace {
+
+bool IsRemoteM3U(const QUrl& url) {
+  const QString scheme = url.scheme().toLower();
+
+  return (scheme == "http" || scheme == "https") &&
+         url.path().endsWith(".m3u", Qt::CaseInsensitive);
+}
+
+}  // namespace
 
 const char* Player::kSettingsGroup = "Player";
 
@@ -527,6 +537,13 @@ void Player::PlayAt(int index, Engine::TrackChangeFlags change,
 
   const QUrl url = current_item_->Url();
   SyncIHeartMetadataAdapter(url);
+
+  if (IsRemoteM3U(url)) {
+    if (url == loading_async_) return;
+
+    stream_change_type_ = change;
+    return;
+  }
 
   if (url_handlers_.contains(url.scheme())) {
     // It's already loading

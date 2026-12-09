@@ -1,5 +1,6 @@
 /* This file is part of Clementine.
    Copyright 2021, Fabio Bas <ctrlaltca@gmail.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -20,6 +21,9 @@
 
 #include <QJsonObject>
 #include <QMenu>
+#include <QList>
+#include <QStringList>
+#include <QUrl>
 #include <functional>
 
 #include "core/cachedlist.h"
@@ -108,6 +112,19 @@ class RadioBrowserService : public InternetService {
   QMenu* GetStationMenu(QStandardItem* item);
   bool EnsureServerConfig();
   void LastRequestFailed();
+  using ReplyCallback = std::function<void(QNetworkReply*)>;
+
+  struct PendingRequest {
+    QUrl url;
+    ReplyCallback callback;
+  };
+
+  void DiscoverServers();
+  void MaybeFinishServerDiscovery();
+  void StartPendingRequests();
+  void Get(const QUrl& url, ReplyCallback callback);
+  void GetFromServer(const QUrl& url, const QStringList& servers,
+                     int server_index, ReplyCallback callback);
 
  private:
   QStandardItem* root_;
@@ -120,6 +137,17 @@ class RadioBrowserService : public InternetService {
   QString main_server_url_;
   const QUrl homepage_url_;
   const QIcon icon_;
+  QStringList server_urls_;
+  QString preferred_server_url_;
+  QStringList discovered_server_urls_;
+  QStringList discovered_server_addresses_;
+  QList<PendingRequest> pending_requests_;
+
+  int pending_dns_lookups_ = 0;
+  int pending_reverse_lookups_ = 0;
+
+  bool server_discovery_started_ = false;
+  bool server_discovery_finished_ = false;
 };
 
 #endif  // INTERNET_RADIOBROWSER_RADIOBROWSERSERVICE_H_

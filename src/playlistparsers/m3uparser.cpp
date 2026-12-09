@@ -1,5 +1,6 @@
 /* This file is part of Clementine.
    Copyright 2010, David Sansome <me@davidsansome.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -38,16 +39,25 @@ SongList M3UParser::Load(QIODevice* device, const QString& playlist_path,
 
   // Unicode auto-detection is enabled in QTextStream by default.
   QTextStream playlist_stream(device);
-  QString data = playlist_stream.readAll();
+  const QString data = playlist_stream.readAll();
+
   qLog(Debug) << "Detected codec"
               << QStringConverter::nameForEncoding(playlist_stream.encoding());
 
-  // iTune playlists use \r newlines. These aren't handled by the Qt readLine
-  // methods.
-  QStringList lines = data.split(QRegularExpression("\n|\r|\r\n"));
+  // iTunes playlists may use \r newlines, which aren't handled by the
+  // Qt readLine methods.
+  const QStringList lines =
+      data.split(QRegularExpression("\r\n|\n|\r"));
 
-  for (int i = 0; i < lines.count(); i++) {
-    QString line = lines[i].trimmed();
+  const QUrl playlist_url(playlist_path);
+  const QString playlist_scheme = playlist_url.scheme().toLower();
+
+  const bool remote_playlist =
+      playlist_scheme == "http" || playlist_scheme == "https";
+
+  for (int i = 0; i < lines.size(); ++i) {
+    const QString line = lines.at(i).trimmed();
+
     if (i == 0 && line.startsWith("#EXTM3U")) {
       // This is in extended M3U format.
       type = EXTENDED;
@@ -55,22 +65,37 @@ SongList M3UParser::Load(QIODevice* device, const QString& playlist_path,
       // Extended info or comment.
       if (type == EXTENDED && line.startsWith("#EXT")) {
         if (!ParseMetadata(line, &current_metadata)) {
-          qLog(Warning) << "Failed to parse metadata: " << line;
+          qLog(Warning) << "Failed to parse metadata:" << line;
         }
       }
     } else if (!line.isEmpty()) {
-      Song song = LoadSong(line, 0, dir);
+      QString location = line;
+
+      if (remote_playlist) {
+        QUrl entry_url(line);
+
+        if (entry_url.isRelative()) {
+          entry_url = playlist_url.resolved(entry_url);
+        }
+
+        location = entry_url.toString(QUrl::FullyEncoded);
+      }
+
+      Song song = LoadSong(location, 0, dir);
+
       if (!current_metadata.title.isEmpty()) {
         song.set_title(current_metadata.title);
       }
+
       if (!current_metadata.artist.isEmpty()) {
         song.set_artist(current_metadata.artist);
       }
+
       if (current_metadata.length > 0) {
         song.set_length_nanosec(current_metadata.length);
       }
-      ret << song;
 
+      ret << song;
       current_metadata = Metadata();
     }
   }

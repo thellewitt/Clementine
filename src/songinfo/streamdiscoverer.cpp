@@ -20,7 +20,12 @@
 #include <gst/pbutils/pbutils.h>
 
 #include <QEventLoop>
+#include <QBuffer>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 
+#include "core/network.h"
+#include "core/remotem3uhandler.h"
 #include "core/logging.h"
 #include "core/signalchecker.h"
 #include "core/waitforsignal.h"
@@ -53,11 +58,68 @@ void StreamDiscoverer::Discover(const QString& url,
                                 const QByteArray& auth_header) {
   auth_header_ = auth_header;
 
-  qLog(Debug) << "Discover" << url;
+  QString discover_url = url;
+  const QUrl playlist_url(url);
 
-  if (!gst_discoverer_discover_uri_async(discoverer_,
-                                         url.toStdString().c_str())) {
-    qLog(Error) << "Failed to start discovering" << url;
+  if (RemoteM3UHandler::CanHandle(playlist_url, QString())) {
+    qLog(Debug) << "Fetching remote M3U for stream discovery:" << playlist_url;
+
+    NetworkAccessManager manager(kDiscoveryTimeoutS * 1000);
+    QNetworkRequest request(playlist_url);
+
+    if (!auth_header_.isEmpty()) {
+      request.setRawHeader("Authorization", auth_header_);
+    }
+
+    QNetworkReply* reply = manager.get(request);
+    WaitForSignal(reply, SIGNAL(finished()));
+
+    if (reply->error() != QNetworkReply::NoError) {
+      const QString error = reply->errorString();
+      reply->deleteLater();
+      auth_header_.clear();
+
+      emit Error(tr("Failed to fetch remote M3U: %1").arg(error));
+      return;
+    }
+
+    const QUrl response_url = reply->url();
+    QByteArray playlist_data = reply->readAll();
+    reply->deleteLater();
+
+    // HLS manifests must be discovered directly by GStreamer.
+    if (playlist_data.contains("#EXT-X-")) {
+      discover_url = response_url.toString();
+    } else {
+      QBuffer buffer(&playlist_data);
+      if (!buffer.open(QIODevice::ReadOnly)) {
+        auth_header_.clear();
+        emit Error(tr("Could not read remote M3U playlist"));
+        return;
+      }
+
+      RemoteM3UHandler handler(nullptr);
+      const SongList songs = handler.Load(&buffer, response_url);
+
+      if (songs.isEmpty() || songs.first().url().isEmpty()) {
+        auth_header_.clear();
+        emit Error(tr("No playable entries found in remote M3U: %1")
+                       .arg(playlist_url.toString()));
+        return;
+      }
+
+      discover_url = songs.first().url().toString();
+
+      qLog(Info) << "Remote M3U resolved for discovery:"
+                 << playlist_url << "->" << discover_url;
+    }
+  }
+
+  qLog(Debug) << "Discover" << discover_url;
+
+  if (!gst_discoverer_discover_uri_async(
+          discoverer_, discover_url.toStdString().c_str())) {
+    qLog(Error) << "Failed to start discovering" << discover_url;
     auth_header_.clear();
     return;
   }
