@@ -102,8 +102,8 @@ class AlbumCoverChoiceController : public QWidget {
   // Search for covers automatically
   void SearchCoverAutomatically(const Song& song);
 
-  // Saves the chosen cover as manual cover path of this song in library.
-  void SaveCover(Song* song, const QString& cover);
+  // Applies a manual cover and updates its backing store where applicable.
+  bool SaveCover(Song* song, const QString& cover);
 
   // Saves the cover that the user picked through a drag and drop operation.
   QString SaveCover(Song* song, const QDropEvent* e);

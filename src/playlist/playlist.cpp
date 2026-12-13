@@ -1833,7 +1833,25 @@ void Playlist::SetStreamMetadata(const QUrl& url, const Song& song) {
     return;
   }
 
-  current_item()->SetTemporaryMetadata(song);
+  Song updated = song;
+
+  if (track_changed) {
+    const Song original = current_item()->OriginalMetadata();
+
+    // Clear the previous track's manual artwork.
+    updated.set_art_manual(QString());
+
+    // Use station artwork as a fallback when track artwork is unavailable.
+    if (song.art_automatic().isEmpty()) {
+      const QString station_art =
+          !original.art_manual().isEmpty()
+              ? original.art_manual()
+              : original.art_automatic();
+
+      updated.set_art_automatic(station_art);
+    }
+  }
+  current_item()->SetTemporaryMetadata(updated);
   UpdateScrobblePoint();
 
   InformOfCurrentSongChange();

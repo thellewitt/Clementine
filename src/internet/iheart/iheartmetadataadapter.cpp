@@ -25,7 +25,7 @@
 #include "core/logging.h"
 
 namespace {
-constexpr int kPollIntervalMs = 15000;
+constexpr int kPollIntervalMs = 5000;
 constexpr int kRequestTimeoutMs = 10000;
 constexpr qint64 kFutureToleranceSecs = 30;
 constexpr qint64 kNanosecondsPerSecond = 1000000000LL;

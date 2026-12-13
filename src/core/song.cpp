@@ -11,6 +11,7 @@
    Copyright 2013, Uwe Klotz <uwe.klotz@gmail.com>
    Copyright 2013, Mateusz Kowalczyk <fuuzetsu@fuuzetsu.co.uk>
    Copyright 2014, Krzysztof Sobiecki <sobkas@gmail.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -708,11 +709,18 @@ void Song::InitFromFilePartial(const QString& filename) {
 }
 
 void Song::InitArtManual() {
-  // If we don't have an art, check if we have one in the cache
-  if (d->art_manual_.isEmpty() && d->art_automatic_.isEmpty()) {
-    QString filename(Utilities::Sha1CoverHash(d->artist_, d->album_).toHex() +
-                     ".jpg");
-    QString path(AlbumCoverLoader::ImageCacheDir() + "/" + filename);
+  // Cached artwork requires at least one identifying metadata field.
+  // Empty artist and album values produce a shared, invalid cache key.
+  if (d->art_manual_.isEmpty() && d->art_automatic_.isEmpty() &&
+      (!d->artist_.trimmed().isEmpty() ||
+       !d->album_.trimmed().isEmpty())) {
+    const QString filename =
+        Utilities::Sha1CoverHash(d->artist_, d->album_).toHex() +
+        QStringLiteral(".jpg");
+
+    const QString path =
+        AlbumCoverLoader::ImageCacheDir() + "/" + filename;
+
     if (QFile::exists(path)) {
       d->art_manual_ = path;
     }

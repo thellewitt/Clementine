@@ -1,5 +1,6 @@
 /* This file is part of Clementine.
    Copyright 2010, David Sansome <me@davidsansome.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -96,57 +97,83 @@ void OSD::ReshowCurrentSong() {
 
 void OSD::AlbumArtLoaded(const Song& song, const QString& uri,
                          const QImage& image) {
-  // Don't change tray icon details if it's a preview
-  if (!preview_mode_ && tray_icon_) {
-    tray_icon_->SetNowPlaying(song, uri);
-  }
-
   last_song_ = song;
   last_image_ = image;
   last_image_uri_ = uri;
 
+  // Update tray icon details unless this is a preview.
+  if (!preview_mode_ && tray_icon_) {
+    if (song.is_valid()) {
+      tray_icon_->SetNowPlaying(song, uri);
+    } else {
+      tray_icon_->ClearNowPlaying();
+    }
+  }
+
+  // An empty Song means playback was cleared. Do not show a notification.
+  if (!song.is_valid()) {
+    if (preview_mode_) {
+      ReloadSettings();
+      preview_mode_ = false;
+    }
+    return;
+  }
+
   QStringList message_parts;
   QString summary;
+
   if (!use_custom_text_) {
     summary = song.PrettyTitle();
-    if (!song.artist().isEmpty())
+
+    if (!song.artist().isEmpty()) {
       summary = QString("%1 - %2").arg(song.artist(), summary);
-    if (!song.album().isEmpty()) message_parts << song.album();
-    if (song.disc() > 0) message_parts << tr("disc %1").arg(song.disc());
-    if (song.track() > 0) message_parts << tr("track %1").arg(song.track());
+    }
+
+    if (!song.album().isEmpty()) {
+      message_parts << song.album();
+    }
+
+    if (song.disc() > 0) {
+      message_parts << tr("disc %1").arg(song.disc());
+    }
+
+    if (song.track() > 0) {
+      message_parts << tr("track %1").arg(song.track());
+    }
   } else {
     static const QRegularExpression variable_replacer("[%][a-z]+[%]");
-    summary = custom_text1_;
-    QString message(custom_text2_);
 
-    // Replace the first line
+    summary = custom_text1_;
+    QString message = custom_text2_;
+
+    // Replace variables in the first line.
     int pos = 0;
     QRegularExpressionMatch match;
+
     while ((match = variable_replacer.match(custom_text1_, pos)).hasMatch()) {
       const QString captured = match.captured(0);
       summary.replace(captured, ReplaceVariable(captured, song));
       pos = match.capturedStart() + match.capturedLength();
     }
 
-    // Replace the second line
+    // Replace variables in the second line.
     pos = 0;
+
     while ((match = variable_replacer.match(custom_text2_, pos)).hasMatch()) {
       const QString captured = match.captured(0);
       message.replace(captured, ReplaceVariable(captured, song));
       pos = match.capturedStart() + match.capturedLength();
     }
+
     message_parts << message;
   }
 
-  if (show_art_) {
-    ShowMessage(summary, message_parts.join(", "), "notification-audio-play",
-                image);
-  } else {
-    ShowMessage(summary, message_parts.join(", "), "notification-audio-play",
-                QImage());
-  }
+  const QString notification_message = message_parts.join(", ");
 
-  // Reload the saved settings if they were changed for preview
+  ShowMessage(summary, notification_message, "notification-audio-play",
+              show_art_ ? image : QImage());
+
+  // Reload the saved settings if they were changed for preview.
   if (preview_mode_) {
     ReloadSettings();
     preview_mode_ = false;

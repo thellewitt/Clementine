@@ -51,6 +51,7 @@ class IntergalacticFMServiceBase : public InternetService {
     QString title_;
     QString dj_;
     QUrl url_;
+    QUrl art_url_;
 
     Song ToSong(const QString& prefix) const;
   };

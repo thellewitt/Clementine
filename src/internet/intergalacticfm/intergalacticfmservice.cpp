@@ -44,6 +44,66 @@
 const int IntergalacticFMServiceBase::kStreamsCacheDurationSecs =
     60 * 60 * 24 * 28;  // 4 weeks
 
+namespace {
+
+QUrl ExtractOgImage(const QByteArray& html, const QUrl& page_url) {
+  const QString html_text = QString::fromUtf8(html);
+
+  static const QRegularExpression meta_re(
+      QStringLiteral(R"(<meta\b[^>]*>)"),
+      QRegularExpression::CaseInsensitiveOption);
+
+  static const QRegularExpression property_re(
+      QStringLiteral(R"(\b(?:property|name)\s*=\s*(['"])\s*og:image\s*\1)"),
+      QRegularExpression::CaseInsensitiveOption);
+
+  static const QRegularExpression content_re(
+      QStringLiteral(R"(\bcontent\s*=\s*(['"])(.*?)\1)"),
+      QRegularExpression::CaseInsensitiveOption);
+
+  auto matches = meta_re.globalMatch(html_text);
+
+  while (matches.hasNext()) {
+    const QString tag = matches.next().captured(0);
+
+    if (!property_re.match(tag).hasMatch()) continue;
+
+    const QRegularExpressionMatch content_match =
+        content_re.match(tag);
+
+    if (!content_match.hasMatch()) continue;
+
+    QString image = content_match.captured(2).trimmed();
+    image.replace(QStringLiteral("&amp;"), QStringLiteral("&"));
+
+    if (image.isEmpty()) continue;
+
+    QUrl image_url = page_url.resolved(
+        QUrl(image, QUrl::TolerantMode));
+
+    if (!image_url.isValid() || image_url.host().isEmpty())
+      continue;
+
+    if (image_url.scheme().compare(
+            QStringLiteral("http"),
+            Qt::CaseInsensitive) == 0) {
+      image_url.setScheme(QStringLiteral("https"));
+    }
+
+    if (image_url.scheme().compare(
+            QStringLiteral("https"),
+            Qt::CaseInsensitive) != 0) {
+      continue;
+    }
+
+    return image_url;
+  }
+
+  return QUrl();
+}
+
+}  // namespace
+
 bool operator<(const IntergalacticFMServiceBase::Stream& a,
                const IntergalacticFMServiceBase::Stream& b) {
   return a.title_.compare(b.title_, Qt::CaseInsensitive) < 0;
@@ -57,7 +117,7 @@ IntergalacticFMServiceBase::IntergalacticFMServiceBase(
       url_handler_(new IntergalacticFMUrlHandler(app, this, this)),
       root_(nullptr),
       network_(new NetworkAccessManager(this)),
-      streams_(name, "streams", kStreamsCacheDurationSecs),
+      streams_(name, "streams_v2", kStreamsCacheDurationSecs),
       name_(name),
       homepage_url_(homepage_url),
       donate_page_url_(donate_page_url),
@@ -263,19 +323,41 @@ void IntergalacticFMServiceBase::ShowContextMenu(const QPoint& global_pos) {
 }
 
 void IntergalacticFMServiceBase::ForceRefreshStreams() {
-  StreamList list;
+  struct ArtworkRequest {
+    QUrl stream_url;
+    QUrl page_url;
+  };
 
-  auto add_stream = [this, &list](const QString& title,
-                                  const QString& path) {
+  StreamList list;
+  QList<ArtworkRequest> artwork_requests;
+
+  auto add_stream = [this, &list, &artwork_requests](
+                        const QString& title,
+                        const QString& path,
+                        const QString& channel_slug) {
     QUrl url(QStringLiteral("http://radio.intergalactic.fm/") + path);
     url.setScheme(url_scheme_);
 
-    list << Stream{title, name_, url};
+    Stream stream;
+    stream.title_ = title;
+    stream.dj_ = name_;
+    stream.url_ = url;
+
+    list << stream;
+
+    artwork_requests << ArtworkRequest{
+        url,
+        QUrl(QStringLiteral("https://www.intergalactic.fm/channels/") +
+             channel_slug)};
   };
 
-  add_stream(tr("Cybernetic Broadcasting System"), "1");
-  add_stream(tr("Disco Fetish"), "2");
-  add_stream(tr("The Dream Machine"), "3");
+  // Register the three live radio stations.
+  add_stream(tr("Cybernetic Broadcasting System"), "1",
+             "cybernetic-broadcasting-system");
+
+  add_stream(tr("Disco Fetish"), "2", "disco-fetish");
+
+  add_stream(tr("The Dream Machine"), "3", "the-dream-machine");
 
   streams_.Update(list);
   streams_.Sort();
@@ -285,9 +367,85 @@ void IntergalacticFMServiceBase::ForceRefreshStreams() {
   }
 
   emit StreamsChanged();
+
+  // Discover each station's artwork independently.
+  for (const ArtworkRequest& artwork_request : artwork_requests) {
+    const QUrl stream_url = artwork_request.stream_url;
+    const QUrl page_url = artwork_request.page_url;
+
+    QNetworkRequest request(page_url);
+    request.setTransferTimeout(15000);
+    QNetworkReply* reply = network_->get(request);
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, stream_url, page_url]() {
+      const QNetworkReply::NetworkError error = reply->error();
+      const QString error_string = reply->errorString();
+      const QByteArray html = reply->readAll();
+      const QUrl response_url = reply->url();
+
+      reply->deleteLater();
+
+      if (error != QNetworkReply::NoError) {
+        qLog(Warning) << "Intergalactic FM artwork request failed:"
+                      << page_url << error_string;
+        return;
+      }
+
+      const QUrl artwork_url = ExtractOgImage(html, response_url);
+
+      if (!artwork_url.isValid()) {
+        qLog(Warning) << "Intergalactic FM page has no usable og:image:"
+                      << page_url;
+        return;
+      }
+
+      // Update the matching station without replacing the other entries.
+      StreamList updated_streams = streams_;
+      bool found = false;
+
+      for (Stream& stream : updated_streams) {
+        if (stream.url_ == stream_url) {
+          stream.art_url_ = artwork_url;
+          found = true;
+          break;
+        }
+      }
+
+      if (!found) return;
+
+      streams_.Update(updated_streams);
+      streams_.Sort();
+
+      const QString artwork_path =
+          artwork_url.toString(QUrl::FullyEncoded);
+
+      // Update an already-populated Internet Services entry in place.
+      if (root_) {
+        for (int row = 0; row < root_->rowCount(); ++row) {
+          QStandardItem* item = root_->child(row);
+          if (!item) continue;
+
+          Song song =
+              item->data(InternetModel::Role_SongMetadata).value<Song>();
+
+          if (!song.is_valid() || song.url() != stream_url) continue;
+
+          song.set_art_automatic(artwork_path);
+
+          item->setData(QVariant::fromValue(song),
+                        InternetModel::Role_SongMetadata);
+          break;
+        }
+      }
+
+      // Refresh global search results with the discovered artwork.
+      emit StreamsChanged();
+    });
+  }
 }
 
-Song IntergalacticFMServiceBase::Stream::ToSong(const QString& prefix) const {
+Song IntergalacticFMServiceBase::Stream::ToSong(
+    const QString& prefix) const {
   QString song_title = title_.trimmed();
   if (!song_title.startsWith(prefix)) {
     song_title = prefix + " " + song_title;
@@ -298,6 +456,16 @@ Song IntergalacticFMServiceBase::Stream::ToSong(const QString& prefix) const {
   ret.set_title(song_title);
   ret.set_artist(dj_);
   ret.set_url(url_);
+
+  // Use the discovered station artwork as the automatic fallback.
+  if (!art_url_.isEmpty() && art_url_.isValid() &&
+      art_url_.scheme().compare(
+          QLatin1String("https"), Qt::CaseInsensitive) == 0 &&
+      !art_url_.host().isEmpty()) {
+    ret.set_art_automatic(
+        art_url_.toString(QUrl::FullyEncoded));
+  }
+
   return ret;
 }
 
@@ -335,7 +503,7 @@ void IntergalacticFMServiceBase::PopulateStreams() {
   // Add the three live radio stations.
   for (const Stream& stream : streams_) {
     QStandardItem* item = new QStandardItem(
-        IconLoader::Load("icon_radio", IconLoader::Lastfm), QString());
+        IconLoader::Load("intergalacticfm", IconLoader::Provider), QString());
     item->setText(stream.title_);
     item->setData(QVariant::fromValue(stream.ToSong(name_)),
                   InternetModel::Role_SongMetadata);
@@ -359,14 +527,16 @@ void IntergalacticFMServiceBase::PopulateStreams() {
 }
 
 QDataStream& operator<<(QDataStream& out,
-                        const IntergalacticFMServiceBase::Stream& stream) {
-  out << stream.title_ << stream.dj_ << stream.url_;
+                        const IntergalacticFMService::Stream& stream) {
+  out << stream.title_ << stream.dj_ << stream.url_
+      << stream.art_url_;
   return out;
 }
 
 QDataStream& operator>>(QDataStream& in,
-                        IntergalacticFMServiceBase::Stream& stream) {
-  in >> stream.title_ >> stream.dj_ >> stream.url_;
+                        IntergalacticFMService::Stream& stream) {
+  in >> stream.title_ >> stream.dj_ >> stream.url_
+     >> stream.art_url_;
   return in;
 }
 

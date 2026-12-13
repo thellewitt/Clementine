@@ -1,5 +1,6 @@
 /* This file is part of Clementine.
    Copyright 2010, David Sansome <me@davidsansome.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -39,6 +40,8 @@
 #include "fullscreenhypnotoad.h"
 #include "library/librarybackend.h"
 #include "networkremote/networkremote.h"
+#include "playlist/playlist.h"
+#include "playlist/playlistmanager.h"
 #include "ui/albumcoverchoicecontroller.h"
 #include "ui/iconloader.h"
 
@@ -312,10 +315,18 @@ void NowPlayingWidget::KittenLoaded(quint64 id, const QImage& image) {
   }
 }
 
-void NowPlayingWidget::AlbumArtLoaded(const Song& metadata, const QString& uri,
+void NowPlayingWidget::AlbumArtLoaded(const Song& metadata,
+                                      const QString& uri,
                                       const QImage& image) {
   metadata_ = metadata;
   downloading_covers_ = false;
+
+  // Do not restore the Now Playing widget after playback stops.
+  if (!metadata_.is_valid()) {
+    spinner_animation_.reset();
+    SetVisible(false);
+    return;
+  }
 
   if (aww_) {
     pending_kitten_ =
@@ -324,8 +335,6 @@ void NowPlayingWidget::AlbumArtLoaded(const Song& metadata, const QString& uri,
   }
 
   SetImage(image);
-
-  // Search for cover automatically?
   GetCoverAutomatically();
 }
 
@@ -678,11 +687,28 @@ void NowPlayingWidget::dropEvent(QDropEvent* e) {
 }
 
 bool NowPlayingWidget::GetCoverAutomatically() {
-  // Search for cover automatically?
-  bool search =
+  Playlist* playlist = app_->playlist_manager()->active();
+  PlaylistItemPtr item = playlist ? playlist->current_item()
+                                  : PlaylistItemPtr();
+
+  const Song original = item ? item->OriginalMetadata() : Song();
+
+  // Identify the original station artwork used as the stream fallback.
+  const QString station_art =
+      !original.art_manual().isEmpty()
+          ? original.art_manual()
+          : original.art_automatic();
+
+  const bool using_station_art =
+      !station_art.isEmpty() &&
+      metadata_.art_automatic() == station_art;
+
+  // Search when no track artwork exists, even if station artwork is displayed.
+  const bool search =
       album_cover_choice_controller_->search_cover_auto_action()->isChecked() &&
       !metadata_.has_manually_unset_cover() &&
-      metadata_.art_automatic().isEmpty() && metadata_.art_manual().isEmpty() &&
+      (metadata_.art_automatic().isEmpty() || using_station_art) &&
+      metadata_.art_manual().isEmpty() &&
       !metadata_.effective_albumartist().isEmpty() &&
       !metadata_.effective_album().isEmpty();
 
@@ -691,7 +717,7 @@ bool NowPlayingWidget::GetCoverAutomatically() {
     downloading_covers_ = true;
     album_cover_choice_controller_->SearchCoverAutomatically(metadata_);
 
-    // Show a spinner animation
+    // Show a spinner animation.
     spinner_animation_.reset(new QMovie(":/spinner.gif", QByteArray(), this));
     connect(spinner_animation_.get(), SIGNAL(updated(const QRect&)),
             SLOT(update()));

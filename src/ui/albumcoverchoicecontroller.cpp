@@ -120,6 +120,8 @@ QList<QAction*> AlbumCoverChoiceController::GetAllActions() {
 }
 
 QString AlbumCoverChoiceController::LoadCoverFromFile(Song* song) {
+  if (!song || !song->is_valid()) return QString();
+
   QFileDialog dialog(this, tr("Load cover from disk"),
                      GetInitialPathForFileDialog(*song, QString()));
 
@@ -131,31 +133,11 @@ QString AlbumCoverChoiceController::LoadCoverFromFile(Song* song) {
   const QString cover = dialog.selectedFiles().value(0);
   if (cover.isEmpty()) return QString();
 
-  QImage image(cover);
+  const QImage image(cover);
+  if (image.isNull()) return QString();
 
-  if (!image.isNull()) {
-    if (song->is_stream()) {
-      Playlist* playlist = app_->playlist_manager()->active();
-      if (!playlist) return QString();
-
-      const Song current = playlist->current_item_metadata();
-
-      if (!current.is_stream() ||
-          current.url() != song->url() ||
-          current.artist() != song->artist() ||
-          current.title() != song->title() ||
-          current.album() != song->album()) {
-        return QString();
-      }
-
-      *song = current;
-    }
-
-    SaveCover(song, cover);
-    return cover;
-  }
-
-  return QString();
+  // SaveCover validates stream identity against the current playlist.
+  return SaveCover(song, cover) ? cover : QString();
 }
 
 void AlbumCoverChoiceController::SaveCoverToFile(const Song& song,
@@ -232,44 +214,47 @@ QString AlbumCoverChoiceController::GetInitialPathForFileDialog(
 }
 
 QString AlbumCoverChoiceController::LoadCoverFromURL(Song* song) {
+  if (!song || !song->is_valid()) return QString();
+
   if (!cover_from_url_dialog_) {
     cover_from_url_dialog_ = new CoverFromURLDialog(this);
   }
 
-  QImage image = cover_from_url_dialog_->Exec();
+  const QImage image = cover_from_url_dialog_->Exec();
+  if (image.isNull()) return QString();
 
-  if (!image.isNull()) {
-    QString cover = SaveCoverInCache(song->artist(), song->album(), image);
-    SaveCover(song, cover);
+  const QString cover =
+      SaveCoverInCache(song->artist(), song->album(), image);
 
-    return cover;
-  } else {
+  if (cover.isEmpty() || !SaveCover(song, cover))
     return QString();
-  }
+
+  return cover;
 }
 
 QString AlbumCoverChoiceController::SearchForCover(Song* song) {
-  // Get something sensible to stick in the search box.
-  // We search for the 'effective' values, but we cache the covers with the
-  // Song's artist() and album().
-  QImage image = cover_searcher_->Exec(song->effective_albumartist(),
-                                       song->effective_album());
+  if (!song || !song->is_valid()) return QString();
 
-  if (!image.isNull()) {
-    QString cover = SaveCoverInCache(song->artist(), song->album(), image);
-    SaveCover(song, cover);
+  // Search using the effective artist and album.
+  // Cache using the Song's original artist and album.
+  const QImage image = cover_searcher_->Exec(
+      song->effective_albumartist(), song->effective_album());
 
-    return cover;
-  } else {
+  if (image.isNull()) return QString();
+
+  const QString cover =
+      SaveCoverInCache(song->artist(), song->album(), image);
+
+  if (cover.isEmpty() || !SaveCover(song, cover))
     return QString();
-  }
+
+  return cover;
 }
 
 QString AlbumCoverChoiceController::UnsetCover(Song* song) {
-  QString cover = Song::kManuallyUnsetCover;
-  SaveCover(song, cover);
+  const QString cover = Song::kManuallyUnsetCover;
 
-  return cover;
+  return SaveCover(song, cover) ? cover : QString();
 }
 
 bool AlbumCoverChoiceController::ToggleCover(const Song& song) {
@@ -350,70 +335,103 @@ void AlbumCoverChoiceController::AlbumCoverPopupClosed() {
 }
 
 void AlbumCoverChoiceController::SearchCoverAutomatically(const Song& song) {
-  qint64 id = cover_fetcher_->FetchAlbumCover(song.effective_albumartist(),
-                                              song.effective_album(), false);
+  const quint64 id = cover_fetcher_->FetchAlbumCover(
+      song.effective_albumartist(), song.effective_album(), false);
+
   cover_fetching_tasks_[id] = song;
 }
 
 void AlbumCoverChoiceController::AlbumCoverFetched(
-    quint64 id, const QImage& image, const CoverSearchStatistics& statistics) {
-  Song song;
-  if (cover_fetching_tasks_.contains(id)) {
-    song = cover_fetching_tasks_.take(id);
-  }
+    quint64 id, const QImage& image, const CoverSearchStatistics&) {
+  auto it = cover_fetching_tasks_.find(id);
+  if (it == cover_fetching_tasks_.end()) return;
+
+  Song song = it.value();
+  cover_fetching_tasks_.erase(it);
 
   if (!image.isNull()) {
-    QString cover = SaveCoverInCache(song.artist(), song.album(), image);
-    SaveCover(&song, cover);
+    const QString cover =
+        SaveCoverInCache(song.artist(), song.album(), image);
+
+    if (!cover.isEmpty()) {
+      SaveCover(&song, cover);
+    }
   }
 
-  emit AutomaticCoverSearchDone();
+  if (cover_fetching_tasks_.isEmpty()) {
+    emit AutomaticCoverSearchDone();
+  }
 }
 
-void AlbumCoverChoiceController::SaveCover(Song* song, const QString& cover) {
-  if (!song || !song->is_valid()) return;
+bool AlbumCoverChoiceController::SaveCover(Song* song,
+                                            const QString& cover) {
+  if (!song || !song->is_valid() || cover.isEmpty()) return false;
 
-  song->set_art_manual(cover);
-
+  Song updated = *song;
   bool current_stream_updated = false;
 
-  if (song->is_stream()) {
+  if (updated.is_stream()) {
     Playlist* playlist = app_->playlist_manager()->active();
-    if (!playlist || !playlist->SetStreamArt(*song)) return;
+    if (!playlist) return false;
+
+    const Song current = playlist->current_item_metadata();
+
+    if (!current.is_stream() ||
+        current.url() != updated.url() ||
+        current.artist() != updated.artist() ||
+        current.title() != updated.title() ||
+        current.album() != updated.album()) {
+      return false;
+    }
+
+    updated = current;
+    updated.set_art_manual(cover);
+
+    if (!playlist->SetStreamArt(updated)) return false;
+
     current_stream_updated = true;
-  } else if (song->id() != -1) {
+  } else if (updated.id() != -1) {
+    updated.set_art_manual(cover);
+
     app_->library_backend()->UpdateManualAlbumArtAsync(
-        song->artist(), song->albumartist(), song->album(), cover);
+        updated.artist(), updated.albumartist(), updated.album(), cover);
   } else {
-    return;
+    return false;
   }
+
+  *song = updated;
 
   const Song& current = app_->current_art_loader()->last_song();
 
   const bool same_current_track =
-      song->url() == current.url() &&
-      song->artist() == current.artist() &&
-      song->title() == current.title() &&
-      song->album() == current.album();
+      updated.url() == current.url() &&
+      updated.artist() == current.artist() &&
+      updated.title() == current.title() &&
+      updated.album() == current.album();
 
   if (current_stream_updated || same_current_track) {
-    app_->current_art_loader()->LoadArt(*song);
+    app_->current_art_loader()->LoadArt(updated);
   }
+
+  return true;
 }
 
-QString AlbumCoverChoiceController::SaveCoverInCache(const QString& artist,
-                                                     const QString& album,
-                                                     const QImage& image) {
-  // Hash the artist and album into a filename for the image
-  QString filename(Utilities::Sha1CoverHash(artist, album).toHex() + ".jpg");
-  QString path(AlbumCoverLoader::ImageCacheDir() + "/" + filename);
+QString AlbumCoverChoiceController::SaveCoverInCache(
+    const QString& artist, const QString& album, const QImage& image) {
+  if (image.isNull()) return QString();
 
-  // Make sure this directory exists first
-  QDir dir;
-  dir.mkdir(AlbumCoverLoader::ImageCacheDir());
+  const QString cache_dir = AlbumCoverLoader::ImageCacheDir();
 
-  // Save the image to disk
-  image.save(path, "JPG");
+  if (!QDir().mkpath(cache_dir)) return QString();
+
+  const QByteArray hash =
+      Utilities::Sha1CoverHash(artist, album).toHex();
+  QString filename = QString::fromLatin1(hash);
+  filename += QStringLiteral(".jpg");
+
+  const QString path = QDir(cache_dir).filePath(filename);
+
+  if (!image.save(path, "JPG")) return QString();
 
   return path;
 }
@@ -432,24 +450,29 @@ bool AlbumCoverChoiceController::CanAcceptDrag(const QDragEnterEvent* e) {
   return e->mimeData()->hasImage();
 }
 
-QString AlbumCoverChoiceController::SaveCover(Song* song,
-                                               const QDropEvent* e) {
+QString AlbumCoverChoiceController::SaveCover(
+    Song* song, const QDropEvent* e) {
+  if (!song || !e || !song->is_valid()) return QString();
+
   for (const QUrl& url : e->mimeData()->urls()) {
     const QString filename = url.toLocalFile();
 
     if (IsReadableImageFile(filename)) {
-      SaveCover(song, filename);
-      return filename;
+      return SaveCover(song, filename) ? filename : QString();
     }
   }
 
   if (e->mimeData()->hasImage()) {
-    QImage image = qvariant_cast<QImage>(e->mimeData()->imageData());
+    const QImage image =
+        qvariant_cast<QImage>(e->mimeData()->imageData());
+
     if (!image.isNull()) {
-      QString cover_path =
+      const QString cover_path =
           SaveCoverInCache(song->artist(), song->album(), image);
-      SaveCover(song, cover_path);
-      return cover_path;
+
+      if (cover_path.isEmpty()) return QString();
+
+      return SaveCover(song, cover_path) ? cover_path : QString();
     }
   }
 

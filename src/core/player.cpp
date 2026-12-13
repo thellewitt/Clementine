@@ -478,19 +478,27 @@ void Player::EngineStateChanged(Engine::State state) {
     nb_errors_received_ = 0;
   }
 
+  const bool was_stopped =
+      last_state_ == Engine::Error ||
+      last_state_ == Engine::Empty ||
+      last_state_ == Engine::Idle;
+
   switch (state) {
     case Engine::Paused:
       emit Paused();
       break;
+
     case Engine::Playing:
       emit Playing();
       break;
+
     case Engine::Error:
     case Engine::Empty:
     case Engine::Idle:
-      emit Stopped();
+      if (!was_stopped) emit Stopped();
       break;
   }
+
   last_state_ = state;
 }
 
@@ -546,14 +554,29 @@ void Player::PlayAt(int index, Engine::TrackChangeFlags change,
   }
 
   if (url_handlers_.contains(url.scheme())) {
-    // It's already loading
+    // It's already loading.
     if (url == loading_async_) return;
 
     stream_change_type_ = change;
     HandleLoadResult(url_handlers_[url.scheme()]->StartLoading(url));
   } else {
     loading_async_ = QUrl();
-    MediaPlaybackRequest req(current_item_->Url());
+
+    QUrl playback_url = url;
+
+    // Correct the known HTTP HearMe.fm AutoDJ endpoint.
+    if (playback_url.host().compare(
+            QStringLiteral("radio.hearme.fm"), Qt::CaseInsensitive) == 0 &&
+        playback_url.scheme() == QStringLiteral("http") &&
+        playback_url.path() == QStringLiteral("/autodj")) {
+      const QUrl original_playback_url = playback_url;
+
+      playback_url.setScheme(QStringLiteral("https"));
+      playback_url.setPort(8270);
+      playback_url.setPath(QStringLiteral("/stream"));
+    }
+
+    MediaPlaybackRequest req(playback_url);
     engine_->Play(req, change, current_item_->Metadata().has_cue(),
                   current_item_->Metadata().beginning_nanosec(),
                   current_item_->Metadata().end_nanosec());

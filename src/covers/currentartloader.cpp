@@ -2,6 +2,7 @@
    Copyright 2010-2012, 2014, David Sansome <me@davidsansome.com>
    Copyright 2014, John Maguire <john.maguire@gmail.com>
    Copyright 2014, Krzysztof Sobiecki <sobkas@gmail.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -24,6 +25,7 @@
 #include <QUrl>
 
 #include "core/application.h"
+#include "core/player.h"
 #include "covers/albumcoverloader.h"
 #include "playlist/playlistmanager.h"
 #include "ui/iconloader.h"
@@ -38,12 +40,12 @@ CurrentArtLoader::CurrentArtLoader(Application* app, QObject* parent)
   QIcon nocover = IconLoader::Load("nocover", IconLoader::Other);
   options_.default_output_image_ =
       nocover.pixmap(nocover.availableSizes().last()).toImage();
-
   connect(app_->album_cover_loader(), SIGNAL(ImageLoaded(quint64, QImage)),
           SLOT(TempArtLoaded(quint64, QImage)));
-
   connect(app_->playlist_manager(), SIGNAL(CurrentSongChanged(Song)),
           SLOT(LoadArt(Song)));
+  connect(app_->player(), SIGNAL(Stopped()), this,
+          SLOT(ClearArt()));
 }
 
 CurrentArtLoader::~CurrentArtLoader() {}
@@ -82,4 +84,8 @@ void CurrentArtLoader::TempArtLoaded(quint64 id, const QImage& image) {
 
   emit ArtLoaded(last_song_, uri, image);
   emit ThumbnailLoaded(last_song_, thumbnail_uri, thumbnail);
+}
+
+void CurrentArtLoader::ClearArt() {
+  LoadArt(Song());
 }

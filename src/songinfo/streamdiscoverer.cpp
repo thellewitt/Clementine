@@ -58,11 +58,29 @@ void StreamDiscoverer::Discover(const QString& url,
                                 const QByteArray& auth_header) {
   auth_header_ = auth_header;
 
-  QString discover_url = url;
-  const QUrl playlist_url(url);
+  QUrl discovery_url(url);
+
+  // Use the working HTTPS listener for HearMe.fm AutoDJ.
+  if (discovery_url.host().compare(
+          QStringLiteral("radio.hearme.fm"), Qt::CaseInsensitive) == 0 &&
+      discovery_url.scheme() == QStringLiteral("http") &&
+      discovery_url.path() == QStringLiteral("/autodj")) {
+    const QUrl original_url = discovery_url;
+
+    discovery_url.setScheme(QStringLiteral("https"));
+    discovery_url.setPort(8270);
+    discovery_url.setPath(QStringLiteral("/stream"));
+
+    qLog(Debug) << "Stream discovery HearMe.fm endpoint corrected:"
+                << original_url << "->" << discovery_url;
+  }
+
+  QString discover_url = discovery_url.toString();
+  const QUrl playlist_url(discovery_url);
 
   if (RemoteM3UHandler::CanHandle(playlist_url, QString())) {
-    qLog(Debug) << "Fetching remote M3U for stream discovery:" << playlist_url;
+    qLog(Debug) << "Fetching remote M3U for stream discovery:"
+                << playlist_url;
 
     NetworkAccessManager manager(kDiscoveryTimeoutS * 1000);
     QNetworkRequest request(playlist_url);
@@ -110,8 +128,8 @@ void StreamDiscoverer::Discover(const QString& url,
 
       discover_url = songs.first().url().toString();
 
-      qLog(Info) << "Remote M3U resolved for discovery:"
-                 << playlist_url << "->" << discover_url;
+      qLog(Debug) << "Remote M3U resolved for discovery:"
+                  << playlist_url << "->" << discover_url;
     }
   }
 
@@ -150,19 +168,34 @@ void StreamDiscoverer::OnDiscovered(GstDiscoverer* discoverer,
                 << "code" << (err ? err->code : -1)
                 << "message" << error_detail;
 
-    QString error_message = GSTdiscovererErrorMessage(result);
+    if (result == GST_DISCOVERER_MISSING_PLUGINS) {
+      const gchar** missing_details =
+          gst_discoverer_info_get_missing_elements_installer_details(info);
+
+      if (missing_details && missing_details[0]) {
+        for (int i = 0; missing_details[i] != nullptr; ++i) {
+          qLog(Warning) << "GStreamer missing-plugin detail:"
+                        << QString::fromUtf8(missing_details[i]);
+        }
+      } else {
+        qLog(Warning)
+            << "GStreamer reported missing plugins without installer details";
+      }
+    }
+
+    const QString error_message = GSTdiscovererErrorMessage(result);
+
     emit instance->Error(
         tr("Error discovering %1: %2").arg(discovered_url).arg(error_message));
     return;
   }
 
-  // Get audio streams (we will only care about the first one, which should be
-  // the only one).
+  // Get audio streams (we will only care about the first one).
   GList* audio_streams = gst_discoverer_info_get_audio_streams(info);
 
   if (audio_streams != nullptr) {
     qLog(Debug) << "Discovery successful";
-    // We found a valid audio stream, extracting and saving its info:
+
     GstDiscovererStreamInfo* stream_audio_info =
         (GstDiscovererStreamInfo*)g_list_first(audio_streams)->data;
 
@@ -177,12 +210,13 @@ void StreamDiscoverer::OnDiscovered(GstDiscoverer* discoverer,
     stream_details.sample_rate = gst_discoverer_audio_info_get_sample_rate(
         GST_DISCOVERER_AUDIO_INFO(stream_audio_info));
 
-    // Human-readable codec name:
+    // Human-readable codec name.
     GstCaps* stream_caps =
         gst_discoverer_stream_info_get_caps(stream_audio_info);
     gchar* decoder_description =
         gst_pb_utils_get_codec_description(stream_caps);
-    stream_details.format = (decoder_description == NULL)
+
+    stream_details.format = (decoder_description == nullptr)
                                 ? QString(tr("Unknown"))
                                 : QString(decoder_description);
 
@@ -190,7 +224,6 @@ void StreamDiscoverer::OnDiscovered(GstDiscoverer* discoverer,
     g_free(decoder_description);
 
     emit instance->DataReady(stream_details);
-
   } else {
     emit instance->Error(
         tr("Could not detect an audio stream in %1").arg(discovered_url));

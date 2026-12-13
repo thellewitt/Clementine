@@ -674,6 +674,8 @@ void RadioBrowserService::Search(int search_id, const QString& query,
 void RadioBrowserService::ResolveStationUrl(
     const QUrl& original_url,
     std::function<void(const QUrl&)> callback) {
+  qLog(Debug) << "RadioBrowser resolving station:" << original_url;
+
   QString determined_url =
       StationDetailsUrl.arg(main_server_url_, original_url.path());
   QUrl url(determined_url);
@@ -712,12 +714,31 @@ void RadioBrowserService::ResolveStationUrl(
       return;
     }
 
-    // Prefer HTTPS for laut.fm streams. Its HTTP redirect path
-    // can prevent GStreamer from identifying the audio stream.
     const QString host = stream_url.host().toLower();
-    if (stream_url.scheme() == QStringLiteral("http") &&
-        (host == QStringLiteral("stream.laut.fm") ||
-         host.endsWith(QStringLiteral(".stream.laut.fm")))) {
+
+    qLog(Debug) << "RadioBrowser resolved stream endpoint:"
+                << stream_url
+                << "scheme:" << stream_url.scheme()
+                << "host:" << host
+                << "port:" << stream_url.port()
+                << "path:" << stream_url.path();
+
+    // Prefer the working HTTPS listener for HearMe.fm AutoDJ.
+    if (host == QStringLiteral("radio.hearme.fm") &&
+        stream_url.scheme() == QStringLiteral("http") &&
+        stream_url.path() == QStringLiteral("/autodj")) {
+      const QUrl original_stream_url = stream_url;
+
+      stream_url.setScheme(QStringLiteral("https"));
+      stream_url.setPort(8270);
+      stream_url.setPath(QStringLiteral("/stream"));
+
+      qLog(Debug) << "RadioBrowser HearMe.fm endpoint corrected:"
+                  << original_stream_url << "->" << stream_url;
+    } else if (stream_url.scheme() == QStringLiteral("http") &&
+               (host == QStringLiteral("stream.laut.fm") ||
+                host.endsWith(QStringLiteral(".stream.laut.fm")))) {
+      // Prefer HTTPS for laut.fm streams.
       stream_url.setScheme(QStringLiteral("https"));
     }
 

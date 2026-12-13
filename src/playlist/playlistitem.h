@@ -1,5 +1,6 @@
 /* This file is part of Clementine.
    Copyright 2010, David Sansome <me@davidsansome.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -66,6 +67,8 @@ class PlaylistItem : public std::enable_shared_from_this<PlaylistItem> {
 
   virtual Song Metadata() const = 0;
   virtual QUrl Url() const = 0;
+
+  Song OriginalMetadata() const { return DatabaseSongMetadata(); }
 
   void SetTemporaryMetadata(const Song& metadata);
   void ClearTemporaryMetadata();

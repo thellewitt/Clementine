@@ -2,6 +2,7 @@
    Copyright 2011-2012, David Sansome <me@davidsansome.com>
    Copyright 2014, Krzysztof Sobiecki <sobkas@gmail.com>
    Copyright 2014, John Maguire <john.maguire@gmail.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -51,6 +52,7 @@ class CurrentArtLoader : public QObject {
 
  private slots:
   void TempArtLoaded(quint64 id, const QImage& image);
+  void ClearArt();
 
  private:
   Application* app_;
