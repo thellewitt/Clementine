@@ -1864,13 +1864,17 @@ bool Playlist::SetStreamArt(const Song& song) {
   }
 
   PlaylistItemPtr item = current_item();
-  if (!item || item->Url() != song.url()) {
-    return false;
-  }
+  if (!item) return false;
 
   Song metadata = item->Metadata();
 
-  // An asynchronous artwork result must still belong to this track.
+  // Accept either the original station URL or its resolved stream URL.
+  if (item->Url() != song.url() &&
+      metadata.url() != song.url()) {
+    return false;
+  }
+
+  // Preserve protection against stale asynchronous artwork results.
   if (!metadata.is_stream() ||
       metadata.artist() != song.artist() ||
       metadata.title() != song.title() ||
