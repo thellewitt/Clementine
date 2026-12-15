@@ -106,7 +106,8 @@ void AlbumCoverFetcherSearch::ProviderSearchFinished(
 
   // Add results from the current provider to our pool
   results_.append(results_copy);
-  statistics_.total_images_by_provider_[provider->name()]++;
+  statistics_.total_images_by_provider_[provider->name()] +=
+      results_copy.count();
 
   // do we have more providers left?
   if (!pending_requests_.isEmpty()) {
@@ -222,15 +223,15 @@ float AlbumCoverFetcherSearch::ScoreImage(const QImage& image) const {
     return 0.0;
   }
 
+  const float width = static_cast<float>(image.width());
+  const float height = static_cast<float>(image.height());
+
   // A 500x500px image scores 1.0, bigger scores higher
-  const float size_score =
-      std::sqrt(static_cast<float>(image.width() * image.height())) /
-      kTargetSize;
+  const float size_score = std::sqrt(width * height) / kTargetSize;
 
   // A 1:1 image scores 1.0, anything else scores less
   const float aspect_score =
-      1.0 - static_cast<float>(image.height() - image.width()) /
-                std::max(image.height(), image.width());
+      1.0F - std::abs(width - height) / std::max(width, height);
 
   return size_score + aspect_score;
 }

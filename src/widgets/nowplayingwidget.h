@@ -100,6 +100,7 @@ class NowPlayingWidget : public QWidget {
   void SaveCoverToFile();
   void LoadCoverFromURL();
   void SearchForCover();
+  void LoadRandomKitten();
   void UnsetCover();
   void ShowCover();
   void SearchCoverAutomatically();
@@ -127,6 +128,7 @@ class NowPlayingWidget : public QWidget {
 
   QAction* above_statusbar_action_;
   QAction* fit_cover_width_action_;
+  QAction* load_kitten_action_;
 
   bool visible_;
   int small_ideal_height_;
@@ -158,6 +160,7 @@ class NowPlayingWidget : public QWidget {
   bool aww_;
   KittenLoader* kittens_;
   quint64 pending_kitten_;
+  quint64 manual_kitten_;
 };
 
 #endif  // NOWPLAYINGWIDGET_H

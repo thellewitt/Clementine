@@ -2,6 +2,7 @@
    Copyright 2010, 2012, John Maguire <john.maguire@gmail.com>
    Copyright 2012, David Sansome <me@davidsansome.com>
    Copyright 2014, Krzysztof Sobiecki <sobkas@gmail.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -20,30 +21,15 @@
 #ifndef COVERS_KITTENLOADER_H_
 #define COVERS_KITTENLOADER_H_
 
-#include <QQueue>
-#include <QUrl>
-
 #include "albumcoverloader.h"
-
-class QNetworkReply;
 
 class KittenLoader : public AlbumCoverLoader {
   Q_OBJECT
+
  public:
   explicit KittenLoader(QObject* parent = nullptr);
 
-  virtual quint64 LoadKitten(const AlbumCoverLoaderOptions& options);
-
- private slots:
-  void KittensRetrieved(QNetworkReply* reply);
-  void FetchMoreKittens();
-
- private:
-  static const char* kFlickrKittenUrl;
-  static const char* kFlickrPhotoUrl;
-
-  QQueue<Task> pending_kittens_;
-  QQueue<QUrl> kitten_urls_;
+  quint64 LoadKitten(const AlbumCoverLoaderOptions& options);
 };
 
 #endif  // COVERS_KITTENLOADER_H_

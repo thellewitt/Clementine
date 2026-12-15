@@ -1,5 +1,6 @@
 /* This file is part of Clementine.
    Copyright 2010, David Sansome <me@davidsansome.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -17,6 +18,7 @@
 
 #include "albumcovermanager.h"
 
+#include <QAction>
 #include <QActionGroup>
 #include <QContextMenuEvent>
 #include <QEvent>
@@ -32,6 +34,7 @@
 #include <QSettings>
 #include <QShortcut>
 #include <QTimer>
+#include <QVariant>
 #include <algorithm>
 
 #include "albumcoversearcher.h"
@@ -141,10 +144,7 @@ void AlbumCoverManager::Init() {
 
   ui_->view->setMenu(view_menu);
 
-  // Context menu
-
-  QList<QAction*> actions = album_cover_choice_controller_->GetAllActions();
-
+  // Context menu: connect cover actions.
   connect(album_cover_choice_controller_->cover_from_file_action(),
           SIGNAL(triggered()), this, SLOT(LoadCoverFromFile()));
   connect(album_cover_choice_controller_->cover_to_file_action(),
@@ -158,35 +158,48 @@ void AlbumCoverManager::Init() {
   connect(album_cover_choice_controller_->show_cover_action(),
           SIGNAL(triggered()), this, SLOT(ShowCover()));
 
+  // Cover manager updates.
   connect(cover_exporter_, SIGNAL(AlbumCoversExportUpdate(int, int, int)),
           SLOT(UpdateExportStatus(int, int, int)));
 
+  // Assemble the context menu.
+  const QList<QAction*> actions =
+      album_cover_choice_controller_->GetAllActions();
   context_menu_->addActions(actions);
   context_menu_->addSeparator();
   context_menu_->addAction(ui_->action_load);
   context_menu_->addAction(ui_->action_add_to_playlist);
-
   ui_->albums->installEventFilter(this);
 
-  // Connections
+  // Artist list and album filtering.
   connect(ui_->artists,
           SIGNAL(currentItemChanged(QListWidgetItem*, QListWidgetItem*)),
-          SLOT(ArtistChanged(QListWidgetItem*)));
-  connect(ui_->filter, SIGNAL(textChanged(QString)), SLOT(UpdateFilter()));
-  connect(filter_group, SIGNAL(triggered(QAction*)), SLOT(UpdateFilter()));
-  connect(ui_->view, SIGNAL(clicked()), ui_->view, SLOT(showMenu()));
-  connect(ui_->fetch, SIGNAL(clicked()), SLOT(FetchAlbumCovers()));
-  connect(ui_->export_covers, SIGNAL(clicked()), SLOT(ExportCovers()));
+          this, SLOT(ArtistChanged(QListWidgetItem*)));
+  connect(ui_->filter, SIGNAL(textChanged(QString)),
+          this, SLOT(UpdateFilter()));
+  connect(filter_group, SIGNAL(triggered(QAction*)),
+          this, SLOT(UpdateFilter()));
+
+  // View and album cover operations.
+  connect(ui_->view, SIGNAL(clicked()),
+          ui_->view, SLOT(showMenu()));
+  connect(ui_->fetch, SIGNAL(clicked()),
+          this, SLOT(FetchAlbumCovers()));
+  connect(ui_->export_covers, SIGNAL(clicked()),
+          this, SLOT(ExportCovers()));
   connect(cover_fetcher_,
           SIGNAL(AlbumCoverFetched(quint64, QImage, CoverSearchStatistics)),
-          SLOT(AlbumCoverFetched(quint64, QImage, CoverSearchStatistics)));
-  connect(ui_->action_fetch, SIGNAL(triggered()), SLOT(FetchSingleCover()));
+          this, SLOT(AlbumCoverFetched(quint64, QImage, CoverSearchStatistics)));
+  connect(ui_->action_fetch, SIGNAL(triggered()),
+          this, SLOT(FetchSingleCover()));
+
+  // Playlist operations.
   connect(ui_->albums, SIGNAL(doubleClicked(QModelIndex)),
-          SLOT(AlbumDoubleClicked(QModelIndex)));
+          this, SLOT(AlbumDoubleClicked(QModelIndex)));
   connect(ui_->action_add_to_playlist, SIGNAL(triggered()),
-          SLOT(AddSelectedToPlaylist()));
+          this, SLOT(AddSelectedToPlaylist()));
   connect(ui_->action_load, SIGNAL(triggered()),
-          SLOT(LoadSelectedToPlaylist()));
+          this, SLOT(LoadSelectedToPlaylist()));
 
   // Restore settings
   QSettings s;
@@ -293,24 +306,21 @@ void AlbumCoverManager::ArtistChanged(QListWidgetItem* current) {
   QString artist;
   if (current->type() == Specific_Artist) artist = current->text();
 
-  ui_->albums->clear();
-  context_menu_items_.clear();
   CancelRequests();
+  context_menu_items_.clear();
+  ui_->albums->clear();
 
-  // Get the list of albums.  How we do it depends on what thing we have
-  // selected in the artist list.
+  // Get the list of albums. How we do this depends on the selection.
   LibraryBackend::AlbumList albums;
   switch (current->type()) {
     case Various_Artists:
       albums = library_backend_->GetCompilationAlbums();
       break;
+
     case Specific_Artist:
       albums = library_backend_->GetAlbumsByArtist(current->text());
       albums += library_backend_->GetAlbumsByAlbumArtist(current->text());
 
-      // The two queries above can return the same logical album when the
-      // selected artist is both the track artist and album artist. Deduplicate
-      // the combined result using the album's effective artist and album name.
       {
         QSet<QString> seen;
         LibraryBackend::AlbumList unique_albums;
@@ -328,18 +338,16 @@ void AlbumCoverManager::ArtistChanged(QListWidgetItem* current) {
         albums.swap(unique_albums);
       }
       break;
+
     case All_Artists:
     default:
       albums = library_backend_->GetAllAlbums();
       break;
   }
 
-  // Sort by album name.  The list is already sorted by sqlite but it was done
-  // case sensitively.
   std::stable_sort(albums.begin(), albums.end(), CompareAlbumNameNocase);
 
   for (const LibraryBackend::Album& info : albums) {
-    // Don't show songs without an album, obviously
     if (info.album_name.isEmpty()) continue;
 
     QListWidgetItem* item =
@@ -354,7 +362,8 @@ void AlbumCoverManager::ArtistChanged(QListWidgetItem* current) {
     item->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled |
                    Qt::ItemIsDragEnabled);
 
-    QString effective_artist = EffectiveAlbumArtistName(*item);
+    const QString effective_artist = EffectiveAlbumArtistName(*item);
+
     if (!artist.isEmpty()) {
       item->setToolTip(effective_artist + " - " + info.album_name);
     } else {
@@ -362,9 +371,10 @@ void AlbumCoverManager::ArtistChanged(QListWidgetItem* current) {
     }
 
     if (!info.art_automatic.isEmpty() || !info.art_manual.isEmpty()) {
-      quint64 id = app_->album_cover_loader()->LoadImageAsync(
+      const quint64 id = app_->album_cover_loader()->LoadImageAsync(
           cover_loader_options_, info.art_automatic, info.art_manual,
           info.first_url.toLocalFile());
+
       item->setData(Role_PathAutomatic, info.art_automatic);
       item->setData(Role_PathManual, info.art_manual);
       cover_loading_tasks_[id] = item;
@@ -518,6 +528,15 @@ void AlbumCoverManager::UpdateStatusText() {
 
 bool AlbumCoverManager::eventFilter(QObject* obj, QEvent* event) {
   if (obj == ui_->albums && event->type() == QEvent::ContextMenu) {
+    QContextMenuEvent* e = static_cast<QContextMenuEvent*>(event);
+
+    QListWidgetItem* clicked_item = ui_->albums->itemAt(e->pos());
+
+    if (clicked_item && !clicked_item->isSelected()) {
+      ui_->albums->clearSelection();
+      clicked_item->setSelected(true);
+    }
+
     context_menu_items_ = ui_->albums->selectedItems();
     if (context_menu_items_.isEmpty()) return false;
 
@@ -538,10 +557,10 @@ bool AlbumCoverManager::eventFilter(QObject* obj, QEvent* event) {
     album_cover_choice_controller_->search_for_cover_action()->setEnabled(
         app_->cover_providers()->HasAnyProviders());
 
-    QContextMenuEvent* e = static_cast<QContextMenuEvent*>(event);
     context_menu_->popup(e->globalPos());
     return true;
   }
+
   return QMainWindow::eventFilter(obj, event);
 }
 
@@ -881,6 +900,7 @@ QImage AlbumCoverManager::GenerateNoCoverImage(
   return square_nocover;
 }
 
-bool AlbumCoverManager::ItemHasCover(const QListWidgetItem& item) const {
+bool AlbumCoverManager::ItemHasCover(
+    const QListWidgetItem& item) const {
   return item.icon().cacheKey() != no_cover_item_icon_.cacheKey();
 }

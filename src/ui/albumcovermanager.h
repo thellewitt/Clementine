@@ -1,5 +1,6 @@
 /* This file is part of Clementine.
    Copyright 2010, David Sansome <me@davidsansome.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -19,7 +20,9 @@
 #define ALBUMCOVERMANAGER_H
 
 #include <QIcon>
+#include <QImage>
 #include <QMainWindow>
+#include <QMap>
 #include <QModelIndex>
 
 #include "core/song.h"
@@ -37,6 +40,7 @@ class LibraryBackend;
 class SongMimeData;
 class Ui_CoverManager;
 
+class QAction;
 class QListWidgetItem;
 class QMenu;
 class QNetworkAccessManager;
@@ -135,6 +139,7 @@ class AlbumCoverManager : public QMainWindow {
   // by AlbumCoverChoiceController or invalid song if there's nothing
   // or multiple elements selected.
   Song GetSingleSelectionAsSong();
+
   // Returns the first of the selected elements in form of a Song ready
   // to be used by AlbumCoverChoiceController or invalid song if there's nothing
   // selected.

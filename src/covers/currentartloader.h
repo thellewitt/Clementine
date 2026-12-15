@@ -21,6 +21,7 @@
 #ifndef COVERS_CURRENTARTLOADER_H_
 #define COVERS_CURRENTARTLOADER_H_
 
+#include <QImage>
 #include <QObject>
 #include <memory>
 
@@ -29,7 +30,6 @@
 
 class Application;
 
-class QImage;
 class QTemporaryFile;
 
 class CurrentArtLoader : public QObject {
@@ -41,6 +41,9 @@ class CurrentArtLoader : public QObject {
 
   const AlbumCoverLoaderOptions& options() const { return options_; }
   const Song& last_song() const { return last_song_; }
+
+  void SetTemporaryArt(const QImage& image);
+  void RestoreArt();
 
  public slots:
   void LoadArt(const Song& song);
@@ -55,6 +58,7 @@ class CurrentArtLoader : public QObject {
   void ClearArt();
 
  private:
+  void PublishArt(const QImage& image);
   Application* app_;
   AlbumCoverLoaderOptions options_;
 
@@ -65,6 +69,8 @@ class CurrentArtLoader : public QObject {
   quint64 id_;
 
   Song last_song_;
+  QImage original_image_;
+  bool temporary_art_active_;
 };
 
 #endif  // COVERS_CURRENTARTLOADER_H_

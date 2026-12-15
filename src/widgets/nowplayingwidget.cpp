@@ -73,6 +73,7 @@ NowPlayingWidget::NowPlayingWidget(QWidget* parent)
       menu_(new QMenu(this)),
       above_statusbar_action_(nullptr),
       fit_cover_width_action_(nullptr),
+      load_kitten_action_(nullptr),
       visible_(false),
       small_ideal_height_(0),
       fit_width_(false),
@@ -84,7 +85,8 @@ NowPlayingWidget::NowPlayingWidget(QWidget* parent)
       downloading_covers_(false),
       aww_(false),
       kittens_(nullptr),
-      pending_kitten_(0) {
+      pending_kitten_(0),
+      manual_kitten_(0) {
   // Load settings
   QSettings s;
   s.beginGroup(kSettingsGroup);
@@ -137,6 +139,18 @@ NowPlayingWidget::NowPlayingWidget(QWidget* parent)
           SIGNAL(triggered()), this, SLOT(SearchCoverAutomatically()));
 
   menu_->addActions(actions);
+  // Load a random kitten immediately after Search for album covers.
+  load_kitten_action_ = new QAction(
+      IconLoader::Load("kittens", IconLoader::Base),
+      tr("Load Random Kitten"), this);
+  load_kitten_action_->setEnabled(false);
+
+  connect(load_kitten_action_, SIGNAL(triggered()),
+          this, SLOT(LoadRandomKitten()));
+
+  menu_->insertAction(
+      album_cover_choice_controller_->unset_cover_action(),
+      load_kitten_action_);
   menu_->addSeparator();
   above_statusbar_action_ = menu_->addAction(tr("Show above status bar"));
 
@@ -309,7 +323,41 @@ void NowPlayingWidget::ScaleCover() {
   update();
 }
 
-void NowPlayingWidget::KittenLoaded(quint64 id, const QImage& image) {
+void NowPlayingWidget::LoadRandomKitten() {
+  if (!metadata_.is_valid() || !app_ ||
+      !app_->current_art_loader()) {
+    return;
+  }
+
+  if (!kittens_) {
+    kittens_ = new KittenLoader(this);
+    app_->MoveToNewThread(kittens_);
+    connect(kittens_, SIGNAL(ImageLoaded(quint64, QImage)),
+            this, SLOT(KittenLoaded(quint64, QImage)));
+    connect(kittens_, SIGNAL(ImageLoaded(quint64, QImage)),
+            app_->network_remote(), SLOT(SendKitten(quint64, QImage)));
+  }
+
+  manual_kitten_ =
+      kittens_->LoadKitten(app_->current_art_loader()->options());
+}
+
+void NowPlayingWidget::KittenLoaded(
+    quint64 id, const QImage& image) {
+  if (id == manual_kitten_) {
+    manual_kitten_ = 0;
+
+    CurrentArtLoader* art_loader =
+        app_ ? app_->current_art_loader() : nullptr;
+
+    if (metadata_.is_valid() && !image.isNull() && art_loader &&
+        art_loader->last_song().url() == metadata_.url()) {
+      art_loader->SetTemporaryArt(image);
+    }
+
+    return;
+  }
+
   if (aww_ && pending_kitten_ == id) {
     SetImage(image);
   }
@@ -319,6 +367,8 @@ void NowPlayingWidget::AlbumArtLoaded(const Song& metadata,
                                       const QString& uri,
                                       const QImage& image) {
   metadata_ = metadata;
+  manual_kitten_ = 0;
+  load_kitten_action_->setEnabled(metadata_.is_valid());
   downloading_covers_ = false;
 
   // Do not restore the Now Playing widget after playback stops.

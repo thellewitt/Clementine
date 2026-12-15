@@ -34,7 +34,8 @@ CurrentArtLoader::CurrentArtLoader(Application* app, QObject* parent)
     : QObject(parent),
       app_(app),
       temp_file_pattern_(QDir::tempPath() + "/clementine-art-XXXXXX.jpg"),
-      id_(0) {
+      id_(0),
+      temporary_art_active_(false) {
   options_.scale_output_image_ = false;
   options_.pad_output_image_ = false;
   QIcon nocover = IconLoader::Load("nocover", IconLoader::Other);
@@ -52,17 +53,52 @@ CurrentArtLoader::~CurrentArtLoader() {}
 
 void CurrentArtLoader::LoadArt(const Song& song) {
   last_song_ = song;
+  temporary_art_active_ = false;
+  original_image_ = QImage();
+
   id_ = app_->album_cover_loader()->LoadImageAsync(options_, last_song_);
 }
 
-void CurrentArtLoader::TempArtLoaded(quint64 id, const QImage& image) {
-
+void CurrentArtLoader::TempArtLoaded(
+    quint64 id, const QImage& image) {
   if (id != id_) return;
   id_ = 0;
 
+  // Preserve the actual artwork, even while a kitten is displayed.
+  original_image_ = image;
+
+  if (!temporary_art_active_) {
+    PublishArt(image);
+  }
+}
+
+void CurrentArtLoader::SetTemporaryArt(const QImage& image) {
+  if (!last_song_.is_valid() || image.isNull()) return;
+
+  temporary_art_active_ = true;
+  PublishArt(image);
+}
+
+void CurrentArtLoader::RestoreArt() {
+  if (!temporary_art_active_) return;
+
+  temporary_art_active_ = false;
+
+  if (original_image_.isNull()) {
+    LoadArt(last_song_);
+    return;
+  }
+
+  PublishArt(original_image_);
+}
+
+void CurrentArtLoader::PublishArt(const QImage& image) {
   QString uri;
   QString thumbnail_uri;
   QImage thumbnail;
+
+  temp_art_.reset();
+  temp_art_thumbnail_.reset();
 
   if (image != options_.default_output_image_) {
     temp_art_.reset(new QTemporaryFile(temp_file_pattern_));
@@ -70,12 +106,13 @@ void CurrentArtLoader::TempArtLoaded(quint64 id, const QImage& image) {
     (void)temp_art_->open();
     image.save(temp_art_->fileName(), "JPEG");
 
-    // Scale the image down to make a thumbnail.  It's a bit crap doing it here
-    // since it's the GUI thread, but the alternative is hard.
+    // Scale the image down to make a thumbnail.
     temp_art_thumbnail_.reset(new QTemporaryFile(temp_file_pattern_));
     (void)temp_art_thumbnail_->open();
     temp_art_thumbnail_->setAutoRemove(true);
-    thumbnail = image.scaledToHeight(120, Qt::SmoothTransformation);
+
+    thumbnail = image.scaledToHeight(
+        120, Qt::SmoothTransformation);
     thumbnail.save(temp_art_thumbnail_->fileName(), "JPEG");
 
     uri = "file://" + temp_art_->fileName();

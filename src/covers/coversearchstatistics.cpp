@@ -2,6 +2,7 @@
    Copyright 2011, David Sansome <davidsansome@gmail.com>
    Copyright 2014, Krzysztof Sobiecki <sobkas@gmail.com>
    Copyright 2014, John Maguire <john.maguire@gmail.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -32,11 +33,14 @@ CoverSearchStatistics& CoverSearchStatistics::operator+=(
   network_requests_made_ += other.network_requests_made_;
   bytes_transferred_ += other.bytes_transferred_;
 
-  for (const QString& key : other.chosen_images_by_provider_.keys()) {
-    chosen_images_by_provider_[key] += other.chosen_images_by_provider_[key];
+  for (auto it = other.chosen_images_by_provider_.cbegin();
+       it != other.chosen_images_by_provider_.cend(); ++it) {
+    chosen_images_by_provider_[it.key()] += it.value();
   }
-  for (const QString& key : other.total_images_by_provider_.keys()) {
-    total_images_by_provider_[key] += other.total_images_by_provider_[key];
+
+  for (auto it = other.total_images_by_provider_.cbegin();
+       it != other.total_images_by_provider_.cend(); ++it) {
+    total_images_by_provider_[it.key()] += it.value();
   }
 
   chosen_images_ += other.chosen_images_;
@@ -50,9 +54,12 @@ CoverSearchStatistics& CoverSearchStatistics::operator+=(
 
 QString CoverSearchStatistics::AverageDimensions() const {
   if (chosen_images_ == 0) {
-    return "0x0";
+    return QStringLiteral("0x0");
   }
 
-  return QString::number(chosen_width_ / chosen_images_) + "x" +
-         QString::number(chosen_height_ / chosen_images_);
+  const quint64 average_width = chosen_width_ / chosen_images_;
+  const quint64 average_height = chosen_height_ / chosen_images_;
+
+  return QString::number(average_width) + QLatin1Char('x') +
+         QString::number(average_height);
 }
