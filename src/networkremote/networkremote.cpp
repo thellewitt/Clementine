@@ -1,5 +1,6 @@
 /* This file is part of Clementine.
    Copyright 2012, Andreas Muttscheller <asfa194@gmail.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -237,10 +238,6 @@ void NetworkRemote::CreateRemoteClient(QTcpSocket* client_socket) {
     connect(client, SIGNAL(Parse(cpb::remote::Message)),
             incoming_data_parser_.get(), SLOT(Parse(cpb::remote::Message)));
   }
-}
-
-void NetworkRemote::EnableKittens(bool aww) {
-  if (outgoing_data_creator_.get()) outgoing_data_creator_->EnableKittens(aww);
 }
 
 void NetworkRemote::SendKitten(quint64 id, const QImage& kitten) {

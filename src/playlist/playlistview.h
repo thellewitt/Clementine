@@ -1,5 +1,6 @@
 /* This file is part of Clementine.
    Copyright 2010, David Sansome <me@davidsansome.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -59,6 +60,14 @@ class PlaylistView : public QTreeView {
   ~PlaylistView();
 
   enum BackgroundImageType { Default, None, Custom, AlbumCover };
+
+  enum ArtworkDisplayMode {
+    ArtworkOriginalFullSize = 0,
+    ArtworkScaledToFit = 1,
+    ArtworkScaledWithBlurredBackground = 2
+  };
+
+  static const char* kSettingArtworkDisplayMode;
 
   PlaylistView(QWidget* parent = nullptr);
 
@@ -186,6 +195,7 @@ class PlaylistView : public QTreeView {
   QList<int> GetEditableColumns();
   QModelIndex NextEditableIndex(const QModelIndex& current);
   QModelIndex PrevEditableIndex(const QModelIndex& current);
+  QImage CreateBackgroundImage(const QSize& viewport_size) const;
 
   void RepositionDynamicControls();
 
@@ -212,6 +222,7 @@ class PlaylistView : public QTreeView {
 
   QImage current_song_cover_art_;
   QPixmap cached_scaled_background_image_;
+  ArtworkDisplayMode artwork_display_mode_;
 
   // For fading when image change
   QPixmap previous_background_image_;

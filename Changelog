@@ -1,25 +1,44 @@
 Version 1.4.2+mintian:
+
   Major features:
-    * Separate Google Drive account authorization from individual file selection.
-    * Add authenticated stream-detail discovery for Google Drive tracks.
-    * Add the Hotmixxx Vault to Intergalactic FM.
+    * Add configurable playlist artwork presentation with three modes:
+      original full size (default), scaled to fit, and scaled with a
+      blurred background.
+    * Add on-demand random kitten artwork using CATAAS, with temporary
+      artwork presentation that preserves the original album artwork.
 
   Other features:
-    * Modernize Jamendo API discovery and service lifecycle.
-    * Modernize Intergalactic FM integration.
+    * Add LRCLIB and expand online lyrics discovery with Genius, eLyrics,
+      LoloLyrics, LyricsMania, LyricsMode, SongLyrics, Tekstowo, and
+      Vagalume, including translated lyrics.
+    * Separate Google Drive account authorization from individual file selection.
+    * Add authenticated stream-detail discovery for Google Drive tracks.
     * Preserve Google Drive file links for opening selected songs in a browser.
     * Extend Google Drive file selection to include MP4 video.
+    * Add the Hotmixxx Vault to Intergalactic FM.
+    * Modernize Jamendo API discovery and service lifecycle.
+    * Modernize Intergalactic FM integration.
+    * Expand radio station and track artwork discovery across Discogs,
+      Intergalactic FM, iHeart, Radio Browser, HearMe.fm, and SomaFM.
+    * Improve Discogs artwork search and cover selection.
+    * Improve station artwork handling and track artwork fallback.
+    * Add remote M3U playlist support with relative URL resolution.
+    * Improve iHeart stream metadata discovery and track identification.
     * Improve cloud-file metadata handling, including filename fallback.
     * Improve stream discovery diagnostics and resolved media URL reporting.
+    * Improve temporary artwork handling and remote artwork delivery.
     * Improve moodbar layout with full-width playback controls.
 
   Bugfixes:
     * Improve OAuth redirect handling, error reporting, and silent token refresh.
     * Prevent duplicate cloud files from being indexed concurrently.
-    * Eliminate duplicate entries in Cover Manager.
     * Improve SomaFM playlist URL resolution for stream details.
     * Improve Radio Browser stream resolution and use HTTPS.
     * Improve Jamendo discovery reliability and track handling.
+    * Fix manual artwork assignment for Radio Browser streams.
+    * Correct HearMe.fm AutoDJ stream URL handling.
+    * Clear stale current artwork when playback stops.
+    * Preserve station artwork while track-specific artwork is unavailable.
 
 
 

@@ -20,9 +20,11 @@
 
 #include <QApplication>
 #include <QColorDialog>
+#include <QComboBox>
 #include <QFileDialog>
 #include <QPainter>
 #include <QSettings>
+#include <QSignalBlocker>
 
 #include "config.h"
 #include "core/appearance.h"
@@ -49,6 +51,11 @@ AppearanceSettingsPage::AppearanceSettingsPage(SettingsDialog* dialog)
       playlist_view_background_image_type_(PlaylistView::Default),
       initialised_moodbar_previews_(false) {
   ui_->setupUi(this);
+  connect(ui_->artwork_display_mode,
+          qOverload<int>(&QComboBox::currentIndexChanged),
+          this, [this](int) {
+            maybe_changed_ = true;
+          });
   setWindowIcon(IconLoader::Load("view-media-visualization", IconLoader::Base));
 
   connect(ui_->blur_slider, SIGNAL(valueChanged(int)),
@@ -109,18 +116,36 @@ void AppearanceSettingsPage::Load() {
   current_background_color_ = original_background_color_;
 
   InitColorSelectorsColors();
-  ui_->b_use_sys_icons->setChecked(s.value("b_use_sys_icons", false).toBool());
+
+  ui_->b_use_sys_icons->setChecked(
+      s.value("b_use_sys_icons", false).toBool());
   ui_->b_hide_filter_toolbar->setChecked(
       s.value("b_hide_filter_toolbar", false).toBool());
+
   s.endGroup();
 
   // Playlist settings
   s.beginGroup(Playlist::kSettingsGroup);
+
   playlist_view_background_image_type_ =
       static_cast<PlaylistView::BackgroundImageType>(
           s.value(PlaylistView::kSettingBackgroundImageType).toInt());
   playlist_view_background_image_filename_ =
       s.value(PlaylistView::kSettingBackgroundImageFilename).toString();
+
+  int artwork_mode = s.value(
+      PlaylistView::kSettingArtworkDisplayMode,
+      PlaylistView::ArtworkOriginalFullSize).toInt();
+
+  if (artwork_mode < PlaylistView::ArtworkOriginalFullSize ||
+      artwork_mode > PlaylistView::ArtworkScaledWithBlurredBackground) {
+    artwork_mode = PlaylistView::ArtworkOriginalFullSize;
+  }
+
+  {
+    const QSignalBlocker blocker(ui_->artwork_display_mode);
+    ui_->artwork_display_mode->setCurrentIndex(artwork_mode);
+  }
 
   ui_->use_system_color_set->setChecked(!original_use_a_custom_color_set_);
   ui_->use_a_custom_color_set->setChecked(original_use_a_custom_color_set_);
@@ -141,6 +166,7 @@ void AppearanceSettingsPage::Load() {
       ui_->use_default_background->setChecked(true);
       DisableBlurAndOpacitySliders(true);
   }
+
   ui_->background_image_filename->setText(
       playlist_view_background_image_filename_);
   ui_->blur_slider->setValue(
@@ -165,22 +191,28 @@ void AppearanceSettingsPage::Load() {
 void AppearanceSettingsPage::Save() {
   QSettings s;
   s.beginGroup(Appearance::kSettingsGroup);
+
   bool use_a_custom_color_set = ui_->use_a_custom_color_set->isChecked();
   s.setValue(Appearance::kUseCustomColorSet, use_a_custom_color_set);
+
   if (use_a_custom_color_set) {
     s.setValue(Appearance::kBackgroundColor, current_background_color_);
     s.setValue(Appearance::kForegroundColor, current_foreground_color_);
   } else {
     dialog()->appearance()->ResetToSystemDefaultTheme();
   }
+
   s.setValue("b_use_sys_icons", ui_->b_use_sys_icons->isChecked());
   s.setValue("b_hide_filter_toolbar", ui_->b_hide_filter_toolbar->isChecked());
+
   s.endGroup();
 
   // Playlist settings
   s.beginGroup(Playlist::kSettingsGroup);
+
   playlist_view_background_image_filename_ =
       ui_->background_image_filename->text();
+
   if (ui_->use_no_background->isChecked()) {
     playlist_view_background_image_type_ = PlaylistView::None;
   } else if (ui_->use_album_cover_background->isChecked()) {
@@ -192,10 +224,14 @@ void AppearanceSettingsPage::Save() {
     s.setValue(PlaylistView::kSettingBackgroundImageFilename,
                playlist_view_background_image_filename_);
   }
+
   s.setValue(PlaylistView::kSettingBackgroundImageType,
              playlist_view_background_image_type_);
+  s.setValue(PlaylistView::kSettingArtworkDisplayMode,
+             ui_->artwork_display_mode->currentIndex());
   s.setValue("blur_radius", ui_->blur_slider->value());
   s.setValue("opacity_level", ui_->opacity_slider->value());
+
   s.endGroup();
 
   // Moodbar settings

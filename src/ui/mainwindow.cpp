@@ -935,10 +935,6 @@ MainWindow::MainWindow(Application* app, SystemTrayIcon* tray_icon, OSD* osd,
           SLOT(NowPlayingWidgetPositionChanged(bool)));
   connect(ui_->action_hypnotoad, SIGNAL(toggled(bool)), ui_->now_playing,
           SLOT(AllHail(bool)));
-  connect(ui_->action_kittens, SIGNAL(toggled(bool)), ui_->now_playing,
-          SLOT(EnableKittens(bool)));
-  connect(ui_->action_kittens, SIGNAL(toggled(bool)), app_->network_remote(),
-          SLOT(EnableKittens(bool)));
   if (app->DebugFeaturesEnabled())
     connect(ui_->action_console, SIGNAL(triggered()), SLOT(ShowConsole()));
   else

@@ -1,3 +1,21 @@
+/* This file is part of Clementine.
+   Copyright 2012, Andreas Muttscheller <asfa194@gmail.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
+
+   Clementine is free software: you can redistribute it and/or modify
+   it under the terms of the GNU General Public License as published by
+   the Free Software Foundation, either version 3 of the License, or
+   (at your option) any later version.
+
+   Clementine is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+   GNU General Public License for more details.
+
+   You should have received a copy of the GNU General Public License
+   along with Clementine.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
 #ifndef OUTGOINGDATACREATOR_H
 #define OUTGOINGDATACREATOR_H
 
@@ -84,7 +102,6 @@ class OutgoingDataCreator : public QObject {
   void GetLyrics();
   void SendLyrics(int id, const SongInfoFetcher::Result& result);
   void SendLibrary(RemoteClient* client);
-  void EnableKittens(bool aww);
   void SendKitten(const QImage& kitten);
 
   void DoGlobalSearch(const QString& query, RemoteClient* client);
@@ -105,7 +122,6 @@ class OutgoingDataCreator : public QObject {
   QTimer* track_position_timer_;
   int keep_alive_timeout_;
   int last_track_position_;
-  bool aww_;
   QString files_root_folder_;
   QStringList files_music_extensions_;
   bool allow_downloads_;

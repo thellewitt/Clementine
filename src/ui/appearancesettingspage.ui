@@ -144,6 +144,36 @@
        </layout>
       </item>
       <item>
+       <layout class="QHBoxLayout" name="artworkDisplayLayout">
+        <item>
+         <widget class="QLabel" name="artwork_display_mode_label">
+          <property name="text">
+           <string>Artwork presentation:</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QComboBox" name="artwork_display_mode">
+          <item>
+           <property name="text">
+            <string>Original full size</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Scaled to fit</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Scaled with blurred background</string>
+           </property>
+          </item>
+         </widget>
+        </item>
+       </layout>
+      </item>
+      <item>
        <layout class="QGridLayout" name="gridLayout">
         <item row="0" column="0">
          <widget class="QLabel" name="select_background_blur_label">

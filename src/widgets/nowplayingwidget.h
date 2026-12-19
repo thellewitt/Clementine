@@ -72,7 +72,6 @@ class NowPlayingWidget : public QWidget {
  public slots:
   void Stopped();
   void AllHail(bool hypnotoad);
-  void EnableKittens(bool aww);
 
  protected:
   void paintEvent(QPaintEvent* e);
@@ -157,9 +156,7 @@ class NowPlayingWidget : public QWidget {
   std::unique_ptr<QMovie> spinner_animation_;
   bool downloading_covers_;
 
-  bool aww_;
   KittenLoader* kittens_;
-  quint64 pending_kitten_;
   quint64 manual_kitten_;
 };
 

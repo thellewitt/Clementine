@@ -83,9 +83,7 @@ NowPlayingWidget::NowPlayingWidget(QWidget* parent)
       previous_track_opacity_(0.0),
       bask_in_his_glory_action_(nullptr),
       downloading_covers_(false),
-      aww_(false),
       kittens_(nullptr),
-      pending_kitten_(0),
       manual_kitten_(0) {
   // Load settings
   QSettings s;
@@ -332,10 +330,9 @@ void NowPlayingWidget::LoadRandomKitten() {
   if (!kittens_) {
     kittens_ = new KittenLoader(this);
     app_->MoveToNewThread(kittens_);
+
     connect(kittens_, SIGNAL(ImageLoaded(quint64, QImage)),
             this, SLOT(KittenLoaded(quint64, QImage)));
-    connect(kittens_, SIGNAL(ImageLoaded(quint64, QImage)),
-            app_->network_remote(), SLOT(SendKitten(quint64, QImage)));
   }
 
   manual_kitten_ =
@@ -344,28 +341,30 @@ void NowPlayingWidget::LoadRandomKitten() {
 
 void NowPlayingWidget::KittenLoaded(
     quint64 id, const QImage& image) {
-  if (id == manual_kitten_) {
-    manual_kitten_ = 0;
+  if (id != manual_kitten_) return;
 
-    CurrentArtLoader* art_loader =
-        app_ ? app_->current_art_loader() : nullptr;
+  manual_kitten_ = 0;
 
-    if (metadata_.is_valid() && !image.isNull() && art_loader &&
-        art_loader->last_song().url() == metadata_.url()) {
-      art_loader->SetTemporaryArt(image);
-    }
+  CurrentArtLoader* art_loader =
+      app_ ? app_->current_art_loader() : nullptr;
 
+  if (!metadata_.is_valid() || image.isNull() || !art_loader ||
+      art_loader->last_song().url() != metadata_.url()) {
     return;
   }
 
-  if (aww_ && pending_kitten_ == id) {
-    SetImage(image);
+  art_loader->SetTemporaryArt(image);
+
+  // Send only an accepted manual kitten to remote clients.
+  if (app_->network_remote()) {
+    app_->network_remote()->SendKitten(id, image);
   }
 }
 
-void NowPlayingWidget::AlbumArtLoaded(const Song& metadata,
-                                      const QString& uri,
-                                      const QImage& image) {
+void NowPlayingWidget::AlbumArtLoaded(
+    const Song& metadata,
+    const QString& uri,
+    const QImage& image) {
   metadata_ = metadata;
   manual_kitten_ = 0;
   load_kitten_action_->setEnabled(metadata_.is_valid());
@@ -378,14 +377,32 @@ void NowPlayingWidget::AlbumArtLoaded(const Song& metadata,
     return;
   }
 
-  if (aww_) {
-    pending_kitten_ =
-        kittens_->LoadKitten(app_->current_art_loader()->options());
-    return;
-  }
-
   SetImage(image);
   GetCoverAutomatically();
+}
+
+void NowPlayingWidget::contextMenuEvent(QContextMenuEvent* e) {
+  album_cover_choice_controller_->cover_from_file_action()->setEnabled(true);
+  album_cover_choice_controller_->cover_from_url_action()->setEnabled(true);
+  album_cover_choice_controller_->search_for_cover_action()->setEnabled(
+      app_ && app_->cover_providers()->HasAnyProviders());
+  album_cover_choice_controller_->unset_cover_action()->setEnabled(true);
+  album_cover_choice_controller_->show_cover_action()->setEnabled(true);
+
+  const bool art_is_not_set =
+      metadata_.has_manually_unset_cover() ||
+      (metadata_.art_automatic().isEmpty() &&
+       metadata_.art_manual().isEmpty());
+
+  album_cover_choice_controller_->unset_cover_action()->setEnabled(
+      !art_is_not_set);
+  album_cover_choice_controller_->show_cover_action()->setEnabled(
+      !art_is_not_set);
+
+  bask_in_his_glory_action_->setVisible(
+      static_cast<bool>(hypnotoad_));
+
+  menu_->popup(mapToGlobal(e->pos()));
 }
 
 void NowPlayingWidget::SetImage(const QImage& image) {
@@ -593,36 +610,8 @@ void NowPlayingWidget::resizeEvent(QResizeEvent* e) {
   }
 }
 
-void NowPlayingWidget::contextMenuEvent(QContextMenuEvent* e) {
-  // initial 'enabled' values depending on the kitty mode
-  album_cover_choice_controller_->cover_from_file_action()->setEnabled(!aww_);
-  album_cover_choice_controller_->cover_from_url_action()->setEnabled(!aww_);
-  album_cover_choice_controller_->search_for_cover_action()->setEnabled(
-      !aww_ && app_->cover_providers()->HasAnyProviders());
-  album_cover_choice_controller_->unset_cover_action()->setEnabled(!aww_);
-  album_cover_choice_controller_->show_cover_action()->setEnabled(!aww_);
-
-  // some special cases
-  if (!aww_) {
-    const bool art_is_not_set = metadata_.has_manually_unset_cover() ||
-                                (metadata_.art_automatic().isEmpty() &&
-                                 metadata_.art_manual().isEmpty());
-
-    album_cover_choice_controller_->unset_cover_action()->setEnabled(
-        !art_is_not_set);
-    album_cover_choice_controller_->show_cover_action()->setEnabled(
-        !art_is_not_set);
-  }
-
-  bask_in_his_glory_action_->setVisible(static_cast<bool>(hypnotoad_));
-
-  // show the menu
-  menu_->popup(mapToGlobal(e->pos()));
-}
-
 void NowPlayingWidget::mouseReleaseEvent(QMouseEvent* e) {
-  // Same behaviour as right-click > Show Fullsize
-  if (e->button() == Qt::LeftButton && !aww_ && !hypnotoad_.get()) {
+  if (e->button() == Qt::LeftButton && !hypnotoad_.get()) {
     ShowCover();
   }
 }
@@ -659,19 +648,6 @@ void NowPlayingWidget::AllHail(bool hypnotoad) {
     hypnotoad_.reset();
     update();
   }
-}
-
-void NowPlayingWidget::EnableKittens(bool aww) {
-  if (!kittens_ && aww) {
-    kittens_ = new KittenLoader(this);
-    app_->MoveToNewThread(kittens_);
-    connect(kittens_, SIGNAL(ImageLoaded(quint64, QImage)),
-            SLOT(KittenLoaded(quint64, QImage)));
-    connect(kittens_, SIGNAL(ImageLoaded(quint64, QImage)),
-            app_->network_remote(), SLOT(SendKitten(quint64, QImage)));
-  }
-
-  aww_ = aww;
 }
 
 void NowPlayingWidget::LoadCoverFromFile() {

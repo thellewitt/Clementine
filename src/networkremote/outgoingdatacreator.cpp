@@ -1,5 +1,6 @@
 /* This file is part of Clementine.
    Copyright 2012, Andreas Muttscheller <asfa194@gmail.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -37,7 +38,6 @@ const quint32 OutgoingDataCreator::kFileChunkSize = 100000;  // in Bytes
 
 OutgoingDataCreator::OutgoingDataCreator(Application* app)
     : app_(app),
-      aww_(false),
       ultimate_reader_(new UltimateLyricsReader(this)),
       fetcher_(new SongInfoFetcher(this)) {
   // Create Keep Alive Timer
@@ -90,42 +90,44 @@ void OutgoingDataCreator::CheckEnabledProviders() {
   QSettings s;
   s.beginGroup(SongInfoView::kSettingsGroup);
 
-  // Put the providers in the right order
+  // Default provider priority order.
+  QVariantList default_order;
+  default_order << "LRCLIB"
+                << "genius.com";
+
+  const QVariant saved_order = s.value("search_order", default_order);
+
+  // Resolve the provider names in their configured order.
   QList<SongInfoProvider*> ordered_providers;
 
-  QVariantList default_order;
-  default_order << "lyrics.wikia.com"
-                << "lyricstime.com"
-                << "lyricsmania.com"
-                << "songlyrics.com"
-                << "elyrics.net"
-                << "lyrics.com"
-                << "lyricsbay.com"
-                << "directlyrics.com"
-                << "teksty.org"
-                << "tekstowo.pl (Polish translations)"
-                << "vagalume.uol.com.br"
-                << "vagalume.uol.com.br (Portuguese translations)";
-
-  QVariant saved_order = s.value("search_order", default_order);
   for (const QVariant& name : saved_order.toList()) {
     SongInfoProvider* provider = ProviderByName(name.toString());
-    if (provider) ordered_providers << provider;
+
+    if (provider && !ordered_providers.contains(provider)) {
+      ordered_providers << provider;
+    }
   }
 
-  // Enable all the providers in the list and rank them
+  // Enable selected providers and assign their relevance.
   int relevance = 100;
+
   for (SongInfoProvider* provider : ordered_providers) {
     provider->set_enabled(true);
-    qobject_cast<UltimateLyricsProvider*>(provider)->set_relevance(relevance--);
+
+    if (auto* lyrics_provider =
+            qobject_cast<UltimateLyricsProvider*>(provider)) {
+      lyrics_provider->set_relevance(relevance--);
+    }
   }
 
-  // Any lyric providers we don't have in ordered_providers are considered
-  // disabled
+  // Disable lyric providers absent from the configured order.
   for (SongInfoProvider* provider : fetcher_->providers()) {
-    if (qobject_cast<UltimateLyricsProvider*>(provider) &&
-        !ordered_providers.contains(provider)) {
-      provider->set_enabled(false);
+    auto* lyrics_provider =
+        qobject_cast<UltimateLyricsProvider*>(provider);
+
+    if (lyrics_provider &&
+        !ordered_providers.contains(lyrics_provider)) {
+      lyrics_provider->set_enabled(false);
     }
   }
 }
@@ -334,15 +336,13 @@ void OutgoingDataCreator::SendFirstData(bool send_playlist_songs) {
   SendDataToClients(&msg);
 }
 
-void OutgoingDataCreator::CurrentSongChanged(const Song& song,
-                                             const QString& uri,
-                                             const QImage& img) {
+void OutgoingDataCreator::CurrentSongChanged(
+    const Song& song,
+    const QString& uri,
+    const QImage& img) {
   current_song_ = song;
   current_uri_ = uri;
-
-  if (!aww_) {
-    current_image_ = img;
-  }
+  current_image_ = img;
 
   SendSongMetadata();
 }
@@ -665,13 +665,11 @@ void OutgoingDataCreator::SendLibrary(RemoteClient* client) {
   file.remove();
 }
 
-void OutgoingDataCreator::EnableKittens(bool aww) { aww_ = aww; }
-
 void OutgoingDataCreator::SendKitten(const QImage& kitten) {
-  if (aww_) {
-    current_image_ = kitten;
-    SendSongMetadata();
-  }
+  if (kitten.isNull()) return;
+
+  current_image_ = kitten;
+  SendSongMetadata();
 }
 
 void OutgoingDataCreator::DoGlobalSearch(const QString& query,

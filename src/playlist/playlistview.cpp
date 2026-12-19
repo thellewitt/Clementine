@@ -1,5 +1,6 @@
 /* This file is part of Clementine.
    Copyright 2010, David Sansome <me@davidsansome.com>
+   Copyright 2026, Triala Boomdeay <bradfordspencer03@gmail.com>
 
    Clementine is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -58,6 +59,8 @@ const char* PlaylistView::kSettingBackgroundImageType =
     "playlistview_background_type";
 const char* PlaylistView::kSettingBackgroundImageFilename =
     "playlistview_background_image_file";
+const char* PlaylistView::kSettingArtworkDisplayMode =
+    "playlistview_artwork_display_mode";
 
 const int PlaylistView::kDefaultBlurRadius = 0;
 const int PlaylistView::kDefaultOpacityLevel = 40;
@@ -119,6 +122,7 @@ PlaylistView::PlaylistView(QWidget* parent)
       background_image_type_(Default),
       blur_radius_(kDefaultBlurRadius),
       opacity_level_(kDefaultOpacityLevel),
+      artwork_display_mode_(ArtworkOriginalFullSize),
       previous_background_image_opacity_(0.0),
       fade_animation_(new QTimeLine(1000, this)),
       last_height_(-1),
@@ -960,70 +964,188 @@ void PlaylistView::JumpToLastPlayedTrack() {
   currently_autoscrolling_ = false;
 }
 
-void PlaylistView::paintEvent(QPaintEvent* event) {
-  // Reimplemented to draw the background image.
-  // Reimplemented also to draw the drop indicator
-  // When the user is dragging some stuff over the playlist paintEvent gets
-  // called for the entire viewport every time the user moves the mouse.
-  // The drawTree is kinda expensive, so we cache the result and draw from the
-  // cache while the user is dragging.  The cached pixmap gets invalidated in
-  // dragLeaveEvent, dropEvent and scrollContentsBy.
+QImage PlaylistView::CreateBackgroundImage(
+    const QSize& viewport_size) const {
+  if (background_image_.isNull() || viewport_size.isEmpty()) {
+    return QImage();
+  }
 
-  // Draw background
+  QImage composite(
+      viewport_size,
+      QImage::Format_ARGB32_Premultiplied);
+  composite.fill(Qt::transparent);
+
+  QPainter painter(&composite);
+
+  switch (artwork_display_mode_) {
+    case ArtworkOriginalFullSize: {
+      // Preserve the original fill-and-crop presentation.
+      const QImage expanded = background_image_.scaled(
+          viewport_size,
+          Qt::KeepAspectRatioByExpanding,
+          Qt::SmoothTransformation);
+
+      painter.drawImage(
+          (viewport_size.width() - expanded.width()) / 2,
+          (viewport_size.height() - expanded.height()) / 2,
+          expanded);
+      break;
+    }
+
+    case ArtworkScaledToFit: {
+      // Display the complete artwork without cropping.
+      const QImage foreground = background_image_.scaled(
+          viewport_size,
+          Qt::KeepAspectRatio,
+          Qt::SmoothTransformation);
+
+      painter.drawImage(
+          (viewport_size.width() - foreground.width()) / 2,
+          (viewport_size.height() - foreground.height()) / 2,
+          foreground);
+      break;
+    }
+
+    case ArtworkScaledWithBlurredBackground: {
+      constexpr qreal kBackgroundBlurRadius = 24.0;
+      constexpr qreal kBackgroundFillOpacity = 0.4;
+
+      // Enlarge a copy to fill the entire viewport.
+      QImage expanded = background_image_.scaled(
+          viewport_size,
+          Qt::KeepAspectRatioByExpanding,
+          Qt::SmoothTransformation);
+
+      const QSize expanded_size = expanded.size();
+
+      // Blur a separate copy.
+      QImage blur_source = expanded;
+
+      QImage blurred_expanded(
+          expanded_size,
+          QImage::Format_ARGB32_Premultiplied);
+      blurred_expanded.fill(Qt::transparent);
+
+      {
+        QPainter blur_painter(&blurred_expanded);
+
+        qt_blurImage(
+            &blur_painter,
+            blur_source,
+            kBackgroundBlurRadius,
+            true,
+            false);
+      }
+
+      // Crop using the original expanded dimensions.
+      const QRect crop_rect(
+          (expanded_size.width() - viewport_size.width()) / 2,
+          (expanded_size.height() - viewport_size.height()) / 2,
+          viewport_size.width(),
+          viewport_size.height());
+
+      const QImage blurred_fill =
+          blurred_expanded.copy(crop_rect);
+
+      // Preserve the complete original artwork.
+      const QImage foreground = background_image_.scaled(
+          viewport_size,
+          Qt::KeepAspectRatio,
+          Qt::SmoothTransformation);
+
+      painter.setOpacity(kBackgroundFillOpacity);
+      painter.drawImage(0, 0, blurred_fill);
+
+      painter.setOpacity(1.0);
+      painter.drawImage(
+          (viewport_size.width() - foreground.width()) / 2,
+          (viewport_size.height() - foreground.height()) / 2,
+          foreground);
+
+      break;
+    }
+  }
+
+  painter.end();
+  return composite;
+}
+
+void PlaylistView::paintEvent(QPaintEvent* event) {
+  // Draw the background image and drop indicator.
+  // Cache the playlist tree while dragging to avoid expensive redraws.
+
+  QWidget* const paint_viewport = viewport();
+  const QSize viewport_size = paint_viewport->size();
+
+  // Draw the playlist background.
   if (background_image_type_ == Custom ||
       background_image_type_ == AlbumCover) {
-    if (!background_image_.isNull() || !previous_background_image_.isNull()) {
-      QPainter background_painter(viewport());
+    if (!background_image_.isNull() ||
+        !previous_background_image_.isNull()) {
 
-      // Check if we should recompute the background image
-      if (height() != last_height_ || width() != last_width_ ||
+      if (viewport_size.height() != last_height_ ||
+          viewport_size.width() != last_width_ ||
           force_background_redraw_) {
-        if (background_image_.isNull()) {
+
+        if (background_image_.isNull() ||
+            viewport_size.width() <= 0 ||
+            viewport_size.height() <= 0) {
           cached_scaled_background_image_ = QPixmap();
         } else {
           cached_scaled_background_image_ =
-              QPixmap::fromImage(background_image_.scaled(
-                  width(), height(), Qt::KeepAspectRatioByExpanding,
-                  Qt::SmoothTransformation));
+              QPixmap::fromImage(CreateBackgroundImage(viewport_size));
         }
 
-        last_height_ = height();
-        last_width_ = width();
+        last_height_ = viewport_size.height();
+        last_width_ = viewport_size.width();
         force_background_redraw_ = false;
       }
 
-      // Actually draw the background image
+      // Paint the current and previous backgrounds.
+      QPainter background_painter(paint_viewport);
+
       if (!cached_scaled_background_image_.isNull()) {
-        // Set opactiy only if needed, as this deactivate hardware acceleration
-        if (!qFuzzyCompare(previous_background_image_opacity_, qreal(0.0))) {
-          background_painter.setOpacity(1.0 -
-                                        previous_background_image_opacity_);
+        if (!qFuzzyCompare(previous_background_image_opacity_,
+                          qreal(0.0))) {
+          background_painter.setOpacity(
+              1.0 - previous_background_image_opacity_);
         }
+
         background_painter.drawPixmap(
-            (width() - cached_scaled_background_image_.width()) / 2,
-            (height() - cached_scaled_background_image_.height()) / 2,
-            cached_scaled_background_image_);
+            0, 0, cached_scaled_background_image_);
       }
-      // Draw the previous background image if we're fading
+
+      // Preserve the existing crossfade.
       if (!previous_background_image_.isNull()) {
-        background_painter.setOpacity(previous_background_image_opacity_);
+        background_painter.setOpacity(
+            previous_background_image_opacity_);
+
         background_painter.drawPixmap(
-            (width() - previous_background_image_.width()) / 2,
-            (height() - previous_background_image_.height()) / 2,
+            (viewport_size.width() -
+             previous_background_image_.width()) / 2,
+            (viewport_size.height() -
+             previous_background_image_.height()) / 2,
             previous_background_image_);
       }
     }
   }
 
-  QPainter p(viewport());
+  // Draw the playlist and drop indicator.
+  QPainter p(paint_viewport);
 
   if (drop_indicator_row_ != -1) {
-    if (cached_tree_.isNull()) {
-      // Allocate at device pixel resolution, same as cached_current_row_ -
-      // otherwise the whole playlist goes blurry on HiDPI screens while
-      // something is being dragged over it.
-      const qreal dpr = devicePixelRatioF();
-      cached_tree_ = QPixmap(size() * dpr);
+    const qreal dpr = paint_viewport->devicePixelRatioF();
+
+    const QSize cache_size(
+        qRound(viewport_size.width() * dpr),
+        qRound(viewport_size.height() * dpr));
+
+    // Rebuild the cache if its dimensions or device scale changed.
+    if (cached_tree_.isNull() ||
+        cached_tree_.size() != cache_size ||
+        !qFuzzyCompare(cached_tree_.devicePixelRatioF(), dpr)) {
+
+      cached_tree_ = QPixmap(cache_size);
       cached_tree_.setDevicePixelRatio(dpr);
       cached_tree_.fill(Qt::transparent);
 
@@ -1039,12 +1161,15 @@ void PlaylistView::paintEvent(QPaintEvent* event) {
 
   const int first_column = header_->logicalIndex(0);
 
-  // Find the y position of the drop indicator
-  QModelIndex drop_index = model()->index(drop_indicator_row_, first_column);
+  // Find the vertical position of the drop indicator.
+  const QModelIndex drop_index =
+      model()->index(drop_indicator_row_, first_column);
+
   int drop_pos = -1;
+
   switch (dropIndicatorPosition()) {
     case QAbstractItemView::OnItem:
-      return;  // Don't draw anything
+      return;
 
     case QAbstractItemView::AboveItem:
       drop_pos = visualRect(drop_index).top();
@@ -1055,35 +1180,48 @@ void PlaylistView::paintEvent(QPaintEvent* event) {
       break;
 
     case QAbstractItemView::OnViewport:
-      if (model()->rowCount() == 0)
+      if (model()->rowCount() == 0) {
         drop_pos = 1;
-      else
-        drop_pos = 1 + visualRect(model()->index(model()->rowCount() - 1,
-                                                 first_column))
-                           .bottom();
+      } else {
+        drop_pos = 1 + visualRect(
+            model()->index(model()->rowCount() - 1,
+                           first_column)).bottom();
+      }
       break;
   }
 
-  // Draw a nice gradient first
-  QColor line_color(QApplication::palette().color(QPalette::Highlight));
-  QColor shadow_color(line_color.lighter(140));
-  QColor shadow_fadeout_color(shadow_color);
+  // Draw the drop indicator gradient.
+  QColor line_color(
+      QApplication::palette().color(QPalette::Highlight));
+
+  QColor shadow_color = line_color.lighter(140);
+  QColor shadow_fadeout_color = shadow_color;
+
   shadow_color.setAlpha(255);
   shadow_fadeout_color.setAlpha(0);
 
-  QLinearGradient gradient(QPoint(0, drop_pos - kDropIndicatorGradientWidth),
-                           QPoint(0, drop_pos + kDropIndicatorGradientWidth));
+  QLinearGradient gradient(
+      QPoint(0, drop_pos - kDropIndicatorGradientWidth),
+      QPoint(0, drop_pos + kDropIndicatorGradientWidth));
+
   gradient.setColorAt(0.0, shadow_fadeout_color);
   gradient.setColorAt(0.5, shadow_color);
   gradient.setColorAt(1.0, shadow_fadeout_color);
-  QPen gradient_pen(QBrush(gradient), kDropIndicatorGradientWidth * 2);
-  p.setPen(gradient_pen);
-  p.drawLine(QPoint(0, drop_pos), QPoint(width(), drop_pos));
 
-  // Now draw the line on top
-  QPen line_pen(line_color, kDropIndicatorWidth);
-  p.setPen(line_pen);
-  p.drawLine(QPoint(0, drop_pos), QPoint(width(), drop_pos));
+  p.setPen(QPen(
+      QBrush(gradient),
+      kDropIndicatorGradientWidth * 2));
+
+  p.drawLine(
+      QPoint(0, drop_pos),
+      QPoint(viewport_size.width(), drop_pos));
+
+  // Draw the indicator line.
+  p.setPen(QPen(line_color, kDropIndicatorWidth));
+
+  p.drawLine(
+      QPoint(0, drop_pos),
+      QPoint(viewport_size.width(), drop_pos));
 }
 
 void PlaylistView::dragMoveEvent(QDragMoveEvent* event) {
@@ -1204,6 +1342,26 @@ void PlaylistView::ReloadSettings() {
                 background_image_type_ == Default);
     emit BackgroundPropertyChanged();
     force_background_redraw_ = true;
+  }
+
+  // Artwork presentation mode.
+  const int stored_artwork_mode = s.value(
+      kSettingArtworkDisplayMode,
+      ArtworkOriginalFullSize).toInt();
+
+  const ArtworkDisplayMode artwork_mode =
+      stored_artwork_mode >= ArtworkOriginalFullSize &&
+              stored_artwork_mode <= ArtworkScaledWithBlurredBackground
+          ? static_cast<ArtworkDisplayMode>(stored_artwork_mode)
+          : ArtworkOriginalFullSize;
+
+  if (artwork_display_mode_ != artwork_mode) {
+    artwork_display_mode_ = artwork_mode;
+    cached_scaled_background_image_ = QPixmap();
+    last_height_ = -1;
+    last_width_ = -1;
+    force_background_redraw_ = true;
+    viewport()->update();
   }
 
   if (!s.value("click_edit_inline", true).toBool())
